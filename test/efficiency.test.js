@@ -243,7 +243,9 @@ test('SVG workflow admission is scoped to explicit creation requests', () => {
 
 test('the projection is total: malformed events never throw and are counted as faults', () => {
   let state = projection.init({}, 0), seq = 0
-  const shapes = [undefined, null, {}, { message: null }, { message: {} }, { content: 'x' }, { source: { kind: 'user' } }, { source: { kind: 'user' }, content: [null] }, 7, 'text']
+  const shapes = [undefined, null, {}, { message: null }, { message: {} }, { content: 'x' }, { source: { kind: 'user' } }, { source: { kind: 'user' }, content: [null] }, 7, 'text',
+    // Tolerated shapes above no longer fault; a field that throws when read still exercises the guard.
+    { get source() { throw new Error('unreadable') } }]
   state = projection.apply(state, { type: 'turn/start', seq: seq++, time: 100, data: { turn: 1 } })
   for (const type of ['tool/call', 'tool/result', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch', 'assistant/message', 'approval/asked', 'approval/decided', 'llm/retry', 'user/message', 'step/start', 'step/end']) {
     for (const data of shapes) state = projection.apply(state, { type, seq: seq++, time: 100 + seq, data })
