@@ -54,16 +54,12 @@ if (values['refresh-epoch']) {
     projectDigest: digestHex(scope.project),
     primaryBackend: backend,
     primaryStoreDigest: digestHex(storeLoc),
-    initialEpochNumber: 2,
   }, async tx => {
     const pending = tx.getPendingOps()
     if (pending.length > 0) {
       throw Object.assign(new Error('Cannot refresh store epoch while pending operations exist; reconcile them first'), { code: 'OPERATION_PENDING' })
     }
-    const meta = tx.getMeta()
-    const next = meta.epoch_number === 2 && meta.created_at === meta.updated_at && meta.next_gen_seq === 1
-      ? meta
-      : tx.bumpEpoch()
+    const next = tx.bumpEpoch()
     return {
       refreshed: true,
       project: scope.project,

@@ -1317,3 +1317,168 @@ test('matrix 8b (dual-backend): SQLite-canonical-only record discoverable & migr
   await svc.close()
 })
 
+// =========================================================================
+// 9. REMEDIATION REGRESSIONS (Defects #1-#3 from independent beta.3 audit)
+// =========================================================================
+
+for (const backend of BACKENDS) {
+  test(`matrix 9 (${backend}): masked legacy modified/recreated by 0.6 stays searchable & migratable (D1) and repeated refreshStoreEpoch always expires tokens (D2)`, async t => {
+    const w = await workspace(t)
+    const { mainRepo, worktrees: { wt1 } } = await createGitRepoWithWorktrees(w.dir, 'b3audit', ['wt1'])
+    const mainScope = await projectScope(mainRepo)
+    const wt1Scope = await projectScope(wt1)
+
+    // --- D1: legacy key deleted in 0.7 (creating digest-bound mask D1), then recreated with D2 != D1 -> MUST NOT deadlock! ---
+    if (backend === 'sqlite') {
+      seedSqliteRow(w.database, wt1, 'roundtrip-leg', { summary: 'OLD_C1_DIGEST_BODY', revision: 1 })
+    } else {
+      await seedMarkdownNote(w.vault, wt1, 'roundtrip-leg', { summary: 'OLD_C1_DIGEST_BODY' })
+    }
+    const svc1 = memoryService(t, w, backend)
+    const oldFound = (await svc1.search(wt1Scope, 'OLD_C1_DIGEST_BODY')).records[0]
+    assert(oldFound?.revision_token)
+    const delRes = await svc1.forget(wt1Scope, 'roundtrip-leg', oldFound.revision, oldFound.revision_token)
+    assert.equal(delRes.outcome, 'COMMITTED')
+    await svc1.close()
+
+    // Simulate 0.6 or external tool recreating roundtrip-leg in wt1 with brand-new content D2 != D1.
+    if (backend === 'sqlite') {
+      seedSqliteRow(w.database, wt1, 'roundtrip-leg', { summary: 'NEW_C2_FROM_06_RECREATED', revision: 1 })
+    } else {
+      await seedMarkdownNote(w.vault, wt1, 'roundtrip-leg', { summary: 'NEW_C2_FROM_06_RECREATED' })
+    }
+
+    const svc2 = memoryService(t, w, backend)
+    await svc2.refreshStoreEpoch(mainScope)
+    // Both targeted search AND empty search MUST surface NEW_C2_FROM_06_RECREATED (never false no-match!).
+    const foundQuery = await svc2.search(wt1Scope, 'NEW_C2_FROM_06_RECREATED')
+    assert.equal(foundQuery.status, 'ok')
+    assert.equal(foundQuery.records[0].key, 'roundtrip-leg')
+    assert(foundQuery.records[0].revision_token.startsWith('rt1.'))
+    const foundEmpty = await svc2.search(wt1Scope, '')
+    assert(foundEmpty.records.some(r => r.key === 'roundtrip-leg'))
+
+    // Blind rev-0 create is still blocked, while tokenized migration succeeds cleanly!
+    await assert.rejects(
+      svc2.save(wt1Scope, { ...fact, key: 'roundtrip-leg', expected_revision: 0 }, 's-d1'),
+      error => error.code === 'REVISION_CONFLICT',
+    )
+    const mig = await svc2.save(wt1Scope, {
+      key: 'roundtrip-leg', title: 'Migrated C2', kind: 'fact',
+      summary: 'MIGRATED_NEW_C2_OK', evidence: 'No deadlock.', files: [],
+      expected_revision: foundQuery.records[0].revision,
+      expected_revision_token: foundQuery.records[0].revision_token,
+    }, 's-d1')
+    assert.equal(mig.outcome, 'COMMITTED')
+    await svc2.close()
+
+    // --- D2: Repeated refreshStoreEpoch (API AND CLI) before any 0.7 write MUST always mint a new store_epoch and expire tokens! ---
+    const w2 = await workspace(t)
+    const { mainRepo: m2 } = await createGitRepoWithWorktrees(w2.dir, 'b3epoch', ['wt1'])
+    const m2Scope = await projectScope(m2)
+    if (backend === 'sqlite') {
+      seedSqliteRow(w2.database, m2, 'epoch-seed', { summary: 'EPOCH_SEED_BODY', revision: 1 })
+    } else {
+      await seedMarkdownNote(w2.vault, m2, 'epoch-seed', { summary: 'EPOCH_SEED_BODY' })
+    }
+    const svcE = memoryService(t, w2, backend)
+    const r1 = await svcE.refreshStoreEpoch(m2Scope)
+    assert.equal(r1.epoch_number, 2)
+    const tok1 = (await svcE.search(m2Scope, 'EPOCH_SEED_BODY')).records[0]
+    assert(tok1?.revision_token)
+
+    // Second refresh with ZERO intervening 0.7 writes MUST advance epoch_number (2 -> 3) and mint a distinct store_epoch!
+    const r2 = await svcE.refreshStoreEpoch(m2Scope)
+    assert.equal(r2.epoch_number, 3)
+    assert.notEqual(r2.store_epoch, r1.store_epoch)
+    await assert.rejects(
+      svcE.save(m2Scope, {
+        key: 'epoch-seed', title: 'Stale', kind: 'fact', summary: 'MUST_REJECT', evidence: 'e.', files: [],
+        expected_revision: tok1.revision, expected_revision_token: tok1.revision_token,
+      }, 's-stale'),
+      error => error.code === 'REVISION_CONFLICT',
+    )
+    const tok2 = (await svcE.search(m2Scope, 'EPOCH_SEED_BODY')).records[0]
+    await svcE.close()
+
+    // Third refresh via CLI scripts/migrate.mjs --refresh-epoch (still with ZERO 0.7 writes!) MUST advance 3 -> 4 and expire tok2!
+    const migrateScript = fileURLToPath(new URL('../scripts/migrate.mjs', import.meta.url))
+    const cliArgs = [
+      migrateScript, '--refresh-epoch', '--project', m2, '--backend', backend,
+      '--state-dir', w2.state, '--database', w2.database,
+      ...(backend === 'markdown' ? ['--vault', w2.vault] : []),
+    ]
+    const cliRef = JSON.parse((await execFileAsync(process.execPath, cliArgs)).stdout)
+    assert.equal(cliRef.epoch_number, 4)
+    assert.notEqual(cliRef.store_epoch, r2.store_epoch)
+    const svcE2 = memoryService(t, w2, backend)
+    await assert.rejects(
+      svcE2.save(m2Scope, {
+        key: 'epoch-seed', title: 'Stale CLI', kind: 'fact', summary: 'MUST_REJECT', evidence: 'e.', files: [],
+        expected_revision: tok2.revision, expected_revision_token: tok2.revision_token,
+      }, 's-stale-cli'),
+      error => error.code === 'REVISION_CONFLICT',
+    )
+    await svcE2.close()
+  })
+}
+
+test('matrix 9b (markdown): persistent COMMITTED_PENDING temp cleanup failure returns OPERATION_PENDING (not raw SQLITE_CONSTRAINT_UNIQUE) on follow-up save (D3)', async t => {
+  const w = await workspace(t)
+  const { mainRepo } = await createGitRepoWithWorktrees(w.dir, 'b3d3', ['wt1'])
+  const mainScope = await projectScope(mainRepo)
+  const scanner = new SecretScanner()
+  let failCleanup = true
+  const mdStore = new MarkdownStore({ root: w.vault, stateDir: w.state, scanner })
+  const origCleanup = mdStore.cleanupTempFile.bind(mdStore)
+  mdStore.cleanupTempFile = async (project, tempSlot) => {
+    if (failCleanup) return { ok: false, warning: 'temp-cleanup-failed:EACCES' }
+    return origCleanup(project, tempSlot)
+  }
+  const origPublish = mdStore.publishPreparedSave.bind(mdStore)
+  mdStore.publishPreparedSave = async (...args) => {
+    const res = await origPublish(...args)
+    if (failCleanup) return { ...res, cleanup_warning: 'temp-cleanup-failed:EACCES' }
+    return res
+  }
+  const svc = new MemoryService({
+    scanner,
+    stateDir: w.state,
+    sqlite: () => new SqliteStore(w.database),
+    sqliteReadOnly: () => new SqliteStore(w.database, { readOnly: true }),
+    markdown: () => mdStore,
+  })
+  cleanup(t, async () => { await svc.close(); scanner.close() })
+
+  const first = await svc.save(mainScope, {
+    key: 'd3-pending', title: 'D3 pending note', kind: 'fact',
+    summary: 'D3_INITIAL_BODY', evidence: 'Committed with temp warning.', files: [],
+    operation_id: 'op-d3-pending-01',
+  }, 's-d3')
+  assert.equal(first.outcome, 'COMMITTED_PENDING')
+  assert.equal(first.written, true)
+
+  // While temp cleanup STILL fails, a follow-up save on the same key must return structured OPERATION_PENDING (never raw SQLite UNIQUE error!).
+  await assert.rejects(
+    svc.save(mainScope, {
+      key: 'd3-pending', title: 'D3 next write', kind: 'fact',
+      summary: 'D3_SECOND_BODY', evidence: 'Should be blocked cleanly.', files: [],
+      expected_revision: first.revision,
+      expected_revision_token: first.revision_token,
+    }, 's-d3-next'),
+    error => error.code === 'OPERATION_PENDING' && error.outcome === 'NOT_APPLIED' && error.operation_id === 'op-d3-pending-01',
+  )
+
+  // Once temp cleanup succeeds again, reconcileOperation finalizes to COMMITTED and follow-up save succeeds!
+  failCleanup = false
+  const reconciled = await svc.reconcileOperation(mainScope, 'op-d3-pending-01')
+  assert.equal(reconciled.outcome, 'COMMITTED')
+  const second = await svc.save(mainScope, {
+    key: 'd3-pending', title: 'D3 next write', kind: 'fact',
+    summary: 'D3_SECOND_BODY_OK', evidence: 'After reconcile.', files: [],
+    expected_revision: reconciled.revision,
+    expected_revision_token: reconciled.revision_token,
+  }, 's-d3-next')
+  assert.equal(second.outcome, 'COMMITTED')
+})
+
