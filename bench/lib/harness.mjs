@@ -1,5 +1,5 @@
-// Mounts a plugin entry in the official agent-loop test harness. Only public plugin
-// behaviour is used (tools, recall admission), so the same workloads run against any version.
+// Mounts a plugin entry in the official DSH 0.3.x agent-loop test harness. Only public plugin
+// behaviour is used (tools, recall admission), so comparable workloads run cleanly.
 import { randomUUID, createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -14,7 +14,6 @@ export async function mount({ entry, config, cwd }) {
   const plugin = await import(entry)
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
-  ctx.provide('subagents', { listChildren: async () => [] })
   const harness = await mountAgentLoopTestHarness(ctx)
   const requests = []
   class Adapter extends LlmAdapter {
@@ -34,7 +33,12 @@ export async function mount({ entry, config, cwd }) {
   const createAgent = async () => harness.create(`bench-${agents++}`, { provider: 'test', model: 'test' }, { cwd })
   const agent = await createAgent()
   const invoke = async (name, args, a = agent) => {
-    const result = await ctx.tools.execute({ callId: randomUUID(), name, arguments: args, agent: a, signal: new AbortController().signal })
+    const batch = await ctx.tools.execute({
+      calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args ?? {}) }],
+      agent: a,
+      signal: new AbortController().signal,
+    })
+    const result = batch.results[0].result
     if (result.isError) throw new Error(`${name} failed: ${JSON.stringify(result.content).slice(0, 500)}`)
     return result.value
   }

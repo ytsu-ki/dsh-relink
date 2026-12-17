@@ -1,8 +1,9 @@
-// Shared fixtures: temporary projects, both canonical stores behind one MemoryService, and a
-// canary for the host's fail-loud handlers.
+// Shared fixtures: temporary projects, both canonical stores behind one MemoryService,
+// DSH 0.3.x tool invocation helper and a canary for the host's fail-loud handlers.
 import { mkdtemp, mkdir, realpath, rm, readdir, readlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { MemoryService } from '../lib/core/service.js'
@@ -54,10 +55,34 @@ export async function workspace(t, prefix = 'dsh-test-') {
   return { dir, project, other, vault, state, database: join(dir, 'memory.sqlite') }
 }
 
+/** Invoke one tool through the DSH 0.3.x batch execution pipeline (`ctx.tools.execute`). */
+export async function callTool(ctx, agent, name, args, signal = new AbortController().signal) {
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args ?? {}) }],
+    agent,
+    signal,
+  })
+  return batch.results[0].result
+}
+
 /** A MemoryService over one backend. Every project uses that backend. */
-export function memoryService(t, w, backend, { scanner = new SecretScanner(), ttlDays = 30, catalog = 'disk' } = {}) {
-  const service = new MemoryService({ ttlDays, scanner, sqlite: () => new SqliteStore(w.database),
-    markdown: backend === 'markdown' ? () => new MarkdownStore({ root: w.vault, stateDir: w.state, scanner, catalog }) : null })
+export function memoryService(t, w, backend, {
+  scanner = new SecretScanner(),
+  ttlDays = 30,
+  catalog = 'disk',
+  readOnly = false,
+  captureTaskRecords = false,
+  optInOnly = false,
+  optInPaths = [],
+  markdownProject = '',
+} = {}) {
+  const service = new MemoryService({
+    ttlDays, scanner, readOnly, captureTaskRecords, optInOnly, optInPaths, markdownProject,
+    stateDir: w.state,
+    sqlite: () => new SqliteStore(w.database, { readOnly }),
+    sqliteReadOnly: () => new SqliteStore(w.database, { readOnly: true }),
+    markdown: backend === 'markdown' ? () => new MarkdownStore({ root: w.vault, stateDir: w.state, scanner, catalog: readOnly ? 'memory' : catalog, readOnly }) : null,
+  })
   cleanup(t, async () => { await service.close(); scanner.close() })
   return service
 }

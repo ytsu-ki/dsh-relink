@@ -12,8 +12,8 @@ import zipfile
 
 
 REQUIRED = {
-    'package.json', 'lib/memory-team.js', 'lib/core/service.js', 'lib/stores/catalog.js',
-    'lib/stores/markdown-store.js', 'lib/stores/sqlite-store.js', 'lib/legacy/stream-guard.js', 'lib/windows-acl.js',
+    'package.json', 'lib/memory-team.js', 'lib/core/service.js', 'lib/core/engine.js', 'lib/core/git-layout.js',
+    'lib/stores/catalog.js', 'lib/stores/markdown-store.js', 'lib/stores/sqlite-store.js', 'lib/windows-acl.js',
     'rules/betterleaks.toml', 'scripts/inspect-windows-acl.mjs', 'scripts/migrate.mjs', 'locale/en.json', 'locale/zh.json',
     'cordis.patch.yml', 'icon.jpg', 'README.md', 'LICENSE', 'docs/migration.md', 'docs/compatibility.md',
     'docs/plugin-preview-en.jpg', 'docs/plugin-preview-zh.jpg',
@@ -84,7 +84,8 @@ def build(output):
     if tgz.exists() or source.exists():
         raise ValueError('Release files already exist; choose a new output directory')
     files = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=root)
-    sources = sorted(set(name.decode('utf-8') for name in files.split(b'\0') if name))
+    deleted = set(name.decode('utf-8') for name in subprocess.check_output(['git', 'ls-files', '-z', '--deleted'], cwd=root).split(b'\0') if name)
+    sources = sorted(set(name.decode('utf-8') for name in files.split(b'\0') if name) - deleted)
     manager = os.environ.get('npm_execpath')
     pack = [os.environ.get('npm_node_execpath', shutil.which('node')), manager] if manager else [shutil.which('pnpm')]
     if not all(pack):

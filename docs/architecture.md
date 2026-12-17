@@ -1,6 +1,17 @@
 # Architecture decision: host-independent core, thin DSH adapter, on-demand Markdown reconciliation
 
-Status: accepted for 0.6.0-beta.1, published as `dsh-relink` (formerly `dsh-memory-team`; storage paths and identifiers persisted in session logs keep the former name). Supersedes the 0.5.x layout (`memory-team.js` + `memory.js` + `basic-memory.js` + `knowledge-index.js`).
+Status: accepted in 0.6.0-beta.1 and evolved for **0.7.0-beta.1** (`LocalEngine`, DeepSeek Harness `0.3.0-rc.2`, Cordis `4.2.0`, Node `^24.22.3 || >=26.13.1`), published as `dsh-relink` (formerly `dsh-memory-team`; storage paths and projection keys persisted in session logs keep the former name). Supersedes the 0.5.x layout (`memory-team.js` + `memory.js` + `basic-memory.js` + `knowledge-index.js`).
+
+## 0.7.0-beta.1 updates (DSH 0.3.x & safety boundaries)
+
+Building on the 0.6 core, `0.7.0-beta.1` delivers `LocalEngine` for DeepSeek Harness `0.3.0-rc.2` without adding remote Hindsight sync, vector reranking or UI panels:
+
+- **Engine contract & unified write gate (`lib/core/engine.js`)**: `MemoryService` (aliased as `LocalEngine`) extends `MemoryEngine`. Every mutation (`save`, `forget`, `recordTurn`) passes through one authoritative `assertWriteAllowed` gate enforcing `configurationError`, `readOnly`, remote-host refusal, `optInOnly`/`optInPaths`, subagent write prohibition and `captureTaskRecords`. Configured secret-scanner startup failures fail closed with zero store opens across `search`, `save`, `forget` and `recordTurn`; runtime scanner execution failures fail closed with zero store opens for `save`, `forget`, `recordTurn` and `screenOutbound`, and withhold `search` results before returning any record (the plugin does not intercept unrelated host or other-tool network requests).
+- **Storage-layer true read-only & process-crash safety**: When `readOnly: true`, write tools (`project_memory_save`, `project_memory_forget`) are not registered, `SqliteStore` opens existing databases with `{ readOnly: true }` and never creates missing directories/files or modifies schema/permissions, and `MarkdownStore` forces an in-memory catalog (`:memory:`) with zero `stateDir`, index, lock or journal writes. New Markdown notes and journals are written to a same-directory `.tmp` file first and published via atomic exclusive hard link (`link`), which provides kernel-level exclusivity even against unlocked external editors on POSIX/NTFS. On filesystems without hard-link support (such as FAT/exFAT/some FUSE mounts), plugin writers remain serialized by `withFileLock` and publish via `lstat` + atomic same-directory `rename` to prevent partial target files, but cannot guarantee exclusivity against an unlocked external editor creating the exact same filename in the narrow window between `lstat` and `rename`; filesystems that support neither atomic `link` nor `rename` are not supported. Updates use `history` backup + `.tmp` + re-check + `rename`. Writes do not call `fsync`, so crash atomicity is verified for process crashes (`SIGKILL`/exceptions), not OS kernel panics or sudden power loss.
+- **Worktree-aware scoping & non-resurrecting legacy fallback (`lib/core/git-layout.js`, `lib/core/scope.js`, `lib/core/service.js`)**: Pure filesystem probing distinguishes `resolved`, `absent` and `failed` (failing closed on broken `.git` pointers). Linked Git worktrees share the canonical main repository `project` identity while fingerprinting and checking evidence files against their own `checkoutDir`. To preserve `0.5.x`/`0.6.x` linked-worktree records without risking resurrection after migration or interrupted deletion, deletions write a persistent tombstone (`stateDir/legacy-worktree/<hash>.json`, zero-write in `readOnly` mode) **before** removing the record (write-ahead tombstone, safely retryable across crashes), and reads combine `primaryKeys` masking with fail-closed tombstone checks (if the tombstone file is unreadable or corrupt, reads skip legacy fallback completely, report `degraded: 'legacy-worktree-state-unreadable'` and refuse destructive overwrites). `knowledgeProject === checkoutDir` remains routed to Markdown. Same-basename repositories remain isolated by canonical path. Remote execution hosts (e.g. SSH) fail closed (`REMOTE_HOST_UNSUPPORTED`) without touching local paths.
+- **DSH 0.3.x adapter boundaries (`lib/memory-team.js`, `lib/dsh/`)**: Uses async `ctx.sessionProjections.register(...)`, async `session.readEvents()`, `host: 'independent'` tool declarations compatible with both Native and PTC (`run_code`) tool roots, and `agent/pre-step` (`{ prepend: true }`) recall admission (`source.kind = 'plugin:dsh-relink'`, `form: 'recall'`).
+- **Default-off task capture & unverified history exclusion**: `captureTaskRecords` and `recallTaskRecords` both default to `false`. When capture is enabled, turns settle on `turn/end` (after any `agent/turn-stopping` steering steps) and deduplicate across both `<hash>-<turn>-<endSeq>.md` and legacy 0.5.x/0.6.x `<hash>-<turn>.md` files while binding each turn to its original `(host, cwd)` across `workspace-root/change` events.
+- **Retired modules**: Removed `lib/team.js` (`team_start` / `team_wait`), `lib/legacy/` (`dsh-relink/legacy-stream-guard`) and slow-session reminder injection. Read-only `workflow_status` is opt-in (`enableWorkflowStatus: true`).
 
 ## Context
 
@@ -23,13 +34,12 @@ Evidence gathered from the 0.5.3-beta.3 baseline (tag `baseline-0.5.3-beta.3`) a
 ## Decision
 
 ```
-lib/memory-team.js        DSH adapter entry (Cordis plugin)
-lib/dsh/                  adapter: configuration, tool schemas, recall admission
-lib/core/                 host-independent: text, records, relevance, render, scope, secrets, service
-lib/stores/               canonical stores and the derived Markdown catalog
-lib/team.js               native subagent coordination (adapter-level; uses host services)
-lib/efficiency.js         session projection and reminders
-lib/legacy/               deprecated stream guard (unchanged behaviour, deprecation warning)
+lib/memory-team.js        DSH 0.3.x adapter entry (Cordis 4.2 plugin)
+lib/dsh/                  adapter: configuration, tool schemas, recall admission, async turn capture
+lib/core/                 host-independent: engine, git-layout, text, records, relevance, render, scope, secrets, service
+lib/stores/               canonical stores (SQLite, Markdown) and the derived Markdown catalog
+lib/efficiency.js         optional read-only session timing projection (enableWorkflowStatus)
+lib/windows-acl.js        read-only Windows ACL inspection helper
 ```
 
 `lib/core` and `lib/stores` import no `@deepseek-ai/*` package; a test enforces this.
@@ -69,36 +79,31 @@ Every memory result carries `status`: `ok`, `no-match`, `degraded`, `withheld` (
 
 Recall is one durable `user/message` per new user input. A small session projection remembers the digest of the last recall since the last compaction: an unchanged recall becomes a one-line pointer, a repeated no-match adds nothing, and a no-match after earlier records says that those records are superseded. Verified findings and unverified task history are rendered in separate, labelled sections.
 
-### Coordination and diagnostics
+### Coordination and diagnostics (0.7.0-beta.1)
 
-`team_start` still goes through the native `subagent` tool, so permissions, cancellation, depth limits and result delivery stay native. Capacity now counts only children whose agent is `running`; finished children that remain resident do not block new work. With the in-process spawn runtime used in tests, finished children are released anyway, so this is a defensive change for continuable children rather than a reproduced 0.5.x defect. `team_wait` lists plugin-owned tasks and their state after joining, and worker prompts ask for an Answer / Evidence / Checks / Uncertainty / Next report the parent can check. `workflow_status` adds `time_ms`, an exclusive partition of wall time, alongside the earlier overlapping intervals. Policy and reminder texts are shorter (plugin system prompt about 2.8k characters instead of about 4.8k), and the reasoning-step reminder no longer asks the model to stop comparing approaches.
+`team_start`, `team_wait` and slow-session reminder injection were retired in `0.7.0-beta.1`; DeepSeek Harness 0.3 provides native subagent orchestration directly. `workflow_status` remains available as an opt-in, read-only diagnostic tool (`enableWorkflowStatus: true`) reporting step counts and an exclusive wall-time breakdown (`time_ms`) without injecting reminders or extra system-prompt text.
 
 ### Host safety
 
 - `apply()` performs no filesystem, process or network work. Configuration problems become a `CONFIGURATION_ERROR` memory status instead of an activation failure, except schema validation, which the host performs before `apply()`.
-- Every fire-and-forget task (journal capture) runs through a tracker that handles its rejection and is drained on unload; scanner child-process streams all have `error` listeners.
-- Both projections are total: unexpected event shapes leave state unchanged (and valid for the host's checkpoint schema) and increment a fault counter.
+- Every fire-and-forget task (opt-in journal capture) runs through a tracker that handles its rejection and is drained on unload; scanner child-process streams all have `error` listeners.
+- Projections are total: unexpected event shapes leave state unchanged (and valid for the host's checkpoint schema) and increment a fault counter.
 - Plugin-level tests install `unhandledRejection` / `uncaughtException` canaries equivalent to the host's handler.
-
-### Legacy stream guard
-
-`lib/legacy/` keeps the earlier guard behind the `legacy-stream-guard` export (now `dsh-relink/legacy-stream-guard`) with unchanged behaviour and a deprecation warning. It imposes model request deadlines, which conflicts with this project's rules, so it is scheduled for removal in 0.7.0 rather than maintained.
 
 ### Measured trade-offs
 
-The design is faster for Markdown first use, restarts and external-change visibility, and uses less memory, but some searches got slower: SQLite searches cost about 1-2 ms more because the shared scorer counts document frequency per query term, and every Markdown read rescans folder metadata (about 12 ms per 1,000 notes). See `docs/benchmarks.md`.
+The design is faster for Markdown first use, restarts and external-change visibility, and uses less memory, but some searches got slower compared to 0.5.x: SQLite searches cost about 1-2 ms more because the shared scorer counts document frequency per query term, and every Markdown read rescans folder metadata (about 12 ms per 1,000 notes). Between `0.6.0-beta.2` and `0.7.0-beta.1`, recall quality on the fixed corpus and holdout sets is unchanged and performance stays broadly parity-matched. See `docs/benchmarks.md`.
 
 ## Compatibility targets
 
-DeepSeek Harness 0.2.1-rc.2 and 0.2.1-rc.3, Node.js 22.17 or later (built-in `node:sqlite` with FTS5), optional Basic Memory 0.23.2 run independently and optional Betterleaks 1.9.0. What was actually verified, and on which platform, is listed in `docs/compatibility.md`.
+DeepSeek Harness `0.3.0-rc.2`, Cordis `4.2.0`, Node.js `^24.22.3 || >=26.13.1` (built-in `node:sqlite` with FTS5), optional Basic Memory `0.23.2` run independently and optional Betterleaks `1.9.0`. What was actually verified, and on which platform, is listed in `docs/compatibility.md`.
 
 ## Migration risks
 
-- Existing SQLite databases are opened in place without schema changes; rollback to 0.5.3-beta.3 reads them unchanged.
-- Existing Markdown is not rewritten. The old Orama JSON snapshots are ignored, not deleted; the new catalog is built on first use by reading each note once.
-- Users who relied on the plugin to keep a Basic Memory index warm must run Basic Memory themselves. Markdown remains the source of truth, so no data is lost.
-- Relevance is stricter. Some loosely related records that 0.5.x recalled are no longer recalled automatically; exact keys, titles and `project_memory_search` with explicit terms still find them.
-- Contract changes are additive (`status`, `diagnostics`, `time_ms`, team task summaries) except `project_memory_status`, whose `backend` values are now `markdown` and `sqlite` and whose Basic Memory `service` field is gone.
-- Session projections changed version; the host refolds them from the session log.
+- Existing SQLite databases (`0.5.x` / `0.6.x`) are opened in place without schema changes (`user_version` 1); rollback to `0.6.0-beta.2` reads and writes them unchanged.
+- Existing Markdown notes and journals are not rewritten. Old Orama JSON snapshots are ignored unless explicitly cleaned with `scripts/migrate.mjs --remove-legacy-snapshots`.
+- `captureTaskRecords` and `recallTaskRecords` default to `false` in `0.7.0-beta.1`; users expecting automatic Markdown turn journals or unverified journal recall must opt in explicitly.
+- `team_start`, `team_wait` and `dsh-relink/legacy-stream-guard` are removed in `0.7.0-beta.1`; `workflow_status` is opt-in via `enableWorkflowStatus: true`. Deprecated config keys are still accepted and ignored for smooth profile upgrades.
+- Session recall projection moved to `stateVersion: 2`; the host refolds it from the session log and recognizes legacy `dsh-memory-team` recall messages.
 
 See `docs/migration.md` for the tested upgrade and rollback procedure.

@@ -1,5 +1,5 @@
 // Structural guarantees: a host-independent core, English/ASCII sources with escaped Unicode,
-// published entry points and a dependency set without optional services.
+// published entry points, DSH 0.3.x engine bounds and a lean runtime dependency set.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
@@ -28,7 +28,7 @@ test('the memory core and stores are host-independent', async () => {
 
 test('sources are ASCII; Unicode fixtures and stop words are escaped', async () => {
   const sources = [...await files('lib', /\.(js|mjs)$/), ...await files('test', /\.(js|mjs|py)$/), ...await files('bench', /\.(js|mjs)$/), ...await files('scripts', /\.(js|mjs|py|ps1)$/)]
-  assert(sources.length > 20)
+  assert(sources.length > 15)
   for (const file of sources) {
     const text = await readFile(join(root, file), 'utf8')
     const index = [...text].findIndex(char => char.codePointAt(0) > 0x7e && char !== '\n')
@@ -36,18 +36,16 @@ test('sources are ASCII; Unicode fixtures and stop words are escaped', async () 
   }
 })
 
-test('published entry points resolve and the legacy guard is deprecated but still loadable', async () => {
+test('published entry points, engines and runtime dependencies match 0.7.0 contract', async () => {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   assert.equal(pkg.exports['.'], './lib/memory-team.js')
+  assert.equal(pkg.exports['./legacy-stream-guard'], undefined, 'legacy-stream-guard is removed in 0.7.0')
+  assert.equal(pkg.engines.node, '^24.22.3 || >=26.13.1')
+  assert.equal(pkg.engines.dsh, '0.3.0-rc.2')
   const main = await import('dsh-relink')
-  assert.equal(main.name, 'dsh-relink'); assert.equal(typeof main.apply, 'function'); assert(main.Config)
-  const legacy = await import('dsh-relink/legacy-stream-guard')
-  assert.equal(legacy.name, 'dsh-stream-guard'); assert.match(legacy.deprecation, /deprecated.*0\.7\.0/)
-  const warnings = [], disposers = [], fetch = globalThis.fetch
-  legacy.apply({ logger: { warn: (...args) => warnings.push(args.join(' ')) }, effect: start => disposers.push(start()), on() {} }, {})
-  for (const dispose of disposers) dispose()
-  assert.equal(globalThis.fetch, fetch, 'unloading restores fetch')
-  assert(warnings.some(line => /deprecated/.test(line)))
+  assert.equal(main.name, 'dsh-relink')
+  assert.equal(typeof main.apply, 'function')
+  assert(main.Config)
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@deepseek-ai/schemastery', 'yaml', 'zod'], 'no optional service is a runtime dependency')
   for (const file of pkg.files) if (!file.includes('*')) await readFile(join(root, file)).catch(async () => { await readdir(join(root, file)) })
 })

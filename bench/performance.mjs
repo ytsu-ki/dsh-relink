@@ -56,7 +56,7 @@ try {
   // Automatic recall through the real agent loop (pre-step admission) on a fresh agent.
   const [recallMs, requests] = await time(async () => bench.ask(probe[1].query, await bench.createAgent()))
   result.first_turn_ms = +recallMs.toFixed(2)
-  result.first_turn_recall_hit = requests[0].messages.some(m => m.source?.kind === 'dsh-memory-team' && probe[1].expect.some(key => JSON.stringify(m.content).includes(key)))
+  result.first_turn_recall_hit = requests[0].messages.some(m => (m.source?.kind === 'plugin:dsh-relink' || m.source?.kind === 'dsh-memory-team') && probe[1].expect.some(key => JSON.stringify(m.content).includes(key)))
   if (values.phase === 'cold') {
     const warm = []
     for (let round = 0; round < 3; round++) for (const q of probe) warm.push((await time(() => bench.invoke('project_memory_search', { query: q.query })))[0])

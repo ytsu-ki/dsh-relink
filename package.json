@@ -1,7 +1,7 @@
 {
   "name": "dsh-relink",
-  "version": "0.6.0-beta.2",
-  "description": "Project memory in local SQLite or a Markdown vault shared with Obsidian, unverified task records and native subagent coordination for DeepSeek Harness.",
+  "version": "0.7.0-beta.1",
+  "description": "Local-first project memory in SQLite or an Obsidian-compatible Markdown vault for DeepSeek Harness 0.3.x, with worktree-aware scoping, storage-level read-only enforcement and fail-closed secret screening.",
   "icon": "./icon.jpg",
   "author": "ytsu-ki",
   "repository": {
@@ -19,8 +19,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./icon": "./icon.jpg",
-    "./locale/*.json": "./locale/*.json",
-    "./legacy-stream-guard": "./lib/legacy/stream-guard.js"
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "lib",
@@ -41,8 +40,7 @@
     "docs/migration.md",
     "docs/compatibility.md",
     "docs/benchmarks.md",
-    "docs/windows-acceptance.md",
-    "docs/legacy-stream-guard.md"
+    "docs/windows-acceptance.md"
   ],
   "dsh": {
     "bundle": {
@@ -50,9 +48,10 @@
     }
   },
   "engines": {
-    "node": ">=22.17.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.3.0-rc.2"
   },
-  "packageManager": "pnpm@11.25.0",
+  "packageManager": "pnpm@11.28.5",
   "scripts": {
     "check": "node scripts/check.mjs",
     "test": "node --test test/*.test.js",
@@ -60,23 +59,22 @@
     "release:prepare": "python3 scripts/prepare-release.py"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.18.4",
+    "@deepseek-ai/schemastery": "~3.20.0",
     "yaml": "2.9.1",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/dsh-agent-loop": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-agent-loop-testkit": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm-deepseek": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-session-query": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-subagent": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-subagent-spawn-in-process": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-tool-subagent": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2"
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-ptc": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-working-directory": "0.3.0-rc.2"
   },
   "keywords": [
     "dsh",
@@ -84,8 +82,8 @@
     "deepseek-harness",
     "deepseek",
     "memory",
-    "subagent",
-    "coordination"
+    "knowledge",
+    "obsidian"
   ],
   "license": "MIT"
 }

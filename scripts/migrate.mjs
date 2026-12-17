@@ -31,7 +31,7 @@ try {
   try {
     report.database = { path: database, user_version: db.prepare('PRAGMA user_version').get().user_version,
       records: db.prepare('SELECT count(*) AS n FROM memories').get().n, projects: db.prepare('SELECT count(DISTINCT project) AS n FROM memories').get().n,
-      compatible_with: '0.5.x and 0.6.x (schema version 1)' }
+      compatible_with: '0.5.x, 0.6.x and 0.7.x (schema version 1)' }
   } finally { db.close() }
 } catch (error) { report.database = error.code === 'ENOENT' ? { path: database, exists: false } : { path: database, error: error.message } }
 

@@ -5,7 +5,7 @@
         ttlDays: 30
         recallLimit: 3
         recallChars: 6000
-        maxWorkers: 2
-        repeatThreshold: 3
-        checkpointSteps: 20
-        longOutputTokens: 4000
+        readOnly: false
+        captureTaskRecords: false
+        recallTaskRecords: false
+        enableWorkflowStatus: false

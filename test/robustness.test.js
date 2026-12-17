@@ -8,7 +8,7 @@ import { workspace, memoryService, crashCanary } from './helpers.js'
 import { withAbort } from '../lib/core/async.js'
 import { SecretScanner, redact } from '../lib/core/secrets.js'
 import { encodeNote, decodeNote, scopeOf } from '../lib/stores/note.js'
-import { efficiencyProjection, isSvgCreation } from '../lib/efficiency.js'
+import { efficiencyProjection } from '../lib/efficiency.js'
 
 const put = async (w, key, body) => {
   const dir = join(w.vault, 'projects', scopeOf(w.project), 'facts')
@@ -23,7 +23,6 @@ test('work abandoned by an already-cancelled caller never rejects unobserved', a
   crashCanary(t)
   const cancelled = AbortSignal.abort(new Error('cancelled'))
   await assert.rejects(withAbort(Promise.reject(new Error('late failure')), cancelled), /cancelled/)
-  // The real path: the first use of a configured scanner that cannot start, by a cancelled turn.
   const scanner = new SecretScanner(join(import.meta.dirname, 'no-such-scanner'))
   t.after(() => scanner.close())
   await assert.rejects(scanner.policy(cancelled), /cancelled/)
@@ -61,16 +60,13 @@ test('redaction is stable when a bearer token was already omitted', () => {
 })
 
 test('a task record for a request that starts with a blank line still gets a title', async t => {
-  const w = await workspace(t), service = memoryService(t, w, 'markdown')
-  const { path } = await service.storeFor(w.project).writeJournal(w.project, { prompt: '\n\nInvestigate the quokka cache', reply: 'done',
+  const w = await workspace(t), service = memoryService(t, w, 'markdown', { captureTaskRecords: true })
+  const { path } = await service.recordTurn(w.project, { prompt: '\n\nInvestigate the quokka cache', reply: 'done',
     status: 'completed', tools: [], sessionId: 'session-a', turn: 1, endSeq: 3, time: Date.now() })
   assert.equal(decodeNote(await readFile(path, 'utf8')).meta.title, 'Investigate the quokka cache')
 })
 
-test('SVG admission tolerates any message shape and a turn without a number keeps a valid checkpoint', () => {
-  const user = { source: { kind: 'user' } }
-  assert.equal(isSvgCreation([null, user, { ...user, content: 'draw an svg' }, { ...user, content: [null, { type: 'text' }, { type: 'text', text: 7 }] }]), false)
-  assert.equal(isSvgCreation([{ ...user, content: [null, { type: 'text', text: 'Draw an SVG fox' }] }]), true)
+test('turn/start without a valid turn number keeps a valid projection checkpoint', () => {
   for (const data of [undefined, {}, { turn: 'x' }, { turn: -1 }]) {
     const state = efficiencyProjection.apply(efficiencyProjection.init({}, 0), { seq: 1, type: 'turn/start', time: 1000, data })
     assert.equal(state.turn, 0)

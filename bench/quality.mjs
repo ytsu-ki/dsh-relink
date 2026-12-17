@@ -1,4 +1,4 @@
-// Recall quality on the labelled corpus: hit rate, precision and false positives per backend.
+// Recall quality on the labelled corpus: Recall@k (k=1,3), hit rate, precision and false positives.
 // Usage: node bench/quality.mjs --entry <plugin entry URL or path> --backend sqlite|markdown [--queries corpus|holdout]
 import { parseArgs } from 'node:util'
 import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises'
@@ -26,14 +26,24 @@ try {
   for (const { id, query, expect } of queries) {
     const { records: found } = await bench.invoke('project_memory_search', { query })
     const keys = found.map(record => record.key)
-    rows.push({ id, expect, keys, hit: expect.length ? keys.some(key => expect.includes(key)) : keys.length === 0,
-      correct: keys.filter(key => expect.includes(key)).length, wrong: keys.filter(key => !expect.includes(key)).length })
+    const recallAt = k => expect.length ? keys.slice(0, k).filter(key => expect.includes(key)).length / expect.length : null
+    rows.push({
+      id, expect, keys,
+      hit: expect.length ? keys.some(key => expect.includes(key)) : keys.length === 0,
+      recall_at_1: recallAt(1),
+      recall_at_3: recallAt(3),
+      correct: keys.filter(key => expect.includes(key)).length,
+      wrong: keys.filter(key => !expect.includes(key)).length,
+    })
   }
   const relevant = rows.filter(row => row.expect.length), negative = rows.filter(row => !row.expect.length)
   const returned = relevant.reduce((sum, row) => sum + row.keys.length, 0)
+  const mean = values => +(values.reduce((sum, v) => sum + v, 0) / values.length).toFixed(3)
   const summary = {
     backend: values.backend, query_set: values.queries, records: records.length, relevant_queries: relevant.length, no_hit_queries: negative.length,
     hit_rate: +(relevant.filter(row => row.hit).length / relevant.length).toFixed(3),
+    recall_at_1: mean(relevant.map(row => row.recall_at_1)),
+    recall_at_3: mean(relevant.map(row => row.recall_at_3)),
     precision: returned ? +(relevant.reduce((sum, row) => sum + row.correct, 0) / returned).toFixed(3) : null,
     no_hit_false_positive_rate: +(negative.filter(row => row.keys.length).length / negative.length).toFixed(3),
     wrong_records_returned: rows.reduce((sum, row) => sum + row.wrong, 0),

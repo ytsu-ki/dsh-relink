@@ -1,12 +1,11 @@
-// End-to-end Markdown memory through the official agent loop: cold recall over an existing vault,
-// automatic journals, external edits, isolation and outages. Basic Memory is not started by the
-// plugin; with BASIC_MEMORY_TEST_COMMAND set, an independent Basic Memory indexes the same vault.
+// End-to-end Markdown memory through the official DSH 0.3.x agent loop: cold recall over an
+// existing vault, opt-in journals, external edits, isolation and outages.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, readdir, realpath, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -14,8 +13,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as plugin from '../lib/memory-team.js'
+import { RECALL_SOURCE } from '../lib/dsh/recall.js'
 import { scopeOf, decodeNote, encodeNote } from '../lib/stores/note.js'
-import { isolateHome, crashCanary, cleanup, removeTree } from './helpers.js'
+import { isolateHome, crashCanary, cleanup, removeTree, callTool } from './helpers.js'
 
 const basicMemory = process.env.BASIC_MEMORY_TEST_COMMAND
 async function eventually(check, message, timeoutMs = 10000) {
@@ -23,7 +23,7 @@ async function eventually(check, message, timeoutMs = 10000) {
   while (Date.now() - started < timeoutMs) { const value = await check(); if (value) return value; await delay(25) }
   assert.fail(message)
 }
-const recallOf = request => request.messages.filter(m => m.source?.kind === 'dsh-memory-team').map(m => m.content[0].text).join('\n')
+const recallOf = request => request.messages.filter(m => m.source?.kind === RECALL_SOURCE).map(m => m.content[0].text).join('\n')
 
 async function setup(t, extra = {}) {
   await isolateHome(t); crashCanary(t)
@@ -34,14 +34,12 @@ async function setup(t, extra = {}) {
   const ctx = new Context()
   cleanup(t, () => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
-  ctx.provide('subagents', { listChildren: async () => [] })
   const harness = await mountAgentLoopTestHarness(ctx), requests = []
   let hold = null
   class Adapter extends LlmAdapter {
     async *stream(options) {
       requests.push(options)
       if (hold) { hold.resolve(); await delay(60000, undefined, { signal: options.signal }) }
-      // "Checked the export focus; acceptance fixture complete."
       const text = '\u5bfc\u51fa\u5df2\u6838\u5bf9\u7126\u70b9\u3002\u9a8c\u6536\u5939\u5177\u5b8c\u6210\u3002'
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'text-delta', index: 0, text }
@@ -50,23 +48,26 @@ async function setup(t, extra = {}) {
     }
   }
   ctx.llm.registerAdapter(['test'], new Adapter())
-  const config = { database: join(dir, 'sqlite.sqlite'), knowledgeRoot: root, knowledgeProject: '', basicMemoryCommand: '', basicMemoryConfig: state, betterleaksCommand: '', projectRoot: '', ...extra }
+  const config = {
+    database: join(dir, 'sqlite.sqlite'), knowledgeRoot: root, knowledgeProject: '',
+    basicMemoryCommand: '', basicMemoryConfig: state, betterleaksCommand: '', projectRoot: '',
+    captureTaskRecords: true, ...extra,
+  }
   let fiber = ctx.plugin(plugin, config); await fiber
   const create = (label, cwd = project) => harness.create(label, { provider: 'test', model: 'test' }, { cwd })
   const agent = await create('first')
-  const invoke = async (name, args, a = agent) => (await ctx.tools.execute({ callId: randomUUID(), name, arguments: args, agent: a, signal: new AbortController().signal }))
+  const invoke = (name, args, a = agent) => callTool(ctx, a, name, args)
   const run = async (a, text) => { a.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })); await a.whenIdle(); return requests.at(-1) }
   const reload = async override => { await fiber.dispose(); fiber = ctx.plugin(plugin, { ...config, ...override }); await fiber }
   return { dir, project, root, state, ctx, agent, create, invoke, run, reload, requests, holdNext: () => (hold = Promise.withResolvers()).promise, release: () => { hold = null } }
 }
 
-test('Markdown memory end to end: cold recall, journals, fresh sessions, external edits, isolation and outages', { timeout: 60000 }, async t => {
+test('Markdown memory end to end: cold recall, opt-in journals, fresh sessions, external edits, isolation and outages', { timeout: 60000 }, async t => {
   const f = await setup(t)
   const facts = join(f.root, 'projects', scopeOf(f.project), 'facts')
   await mkdir(facts, { recursive: true })
   for (let i = 0; i < 106; i++) {
     const target = i === 105, key = `index-${String(i).padStart(3, '0')}`
-    // Target: "cache generation reproduction" / "protect the in-flight cache generation with the entry identity".
     const title = target ? 'MVP_COMMON \u7f13\u5b58\u4ee3\u6b21\u590d\u73b0' : `Routine note ${i}`
     await writeFile(join(facts, `${key}.md`), encodeNote({ title, type: 'note', dsh_project: f.project, dsh_key: key, dsh_kind: 'fact', dsh_status: 'verified', dsh_updated_at: Date.now(), dsh_files: [] },
       `# ${title}\n\n${target ? '\u7528 entry \u8eab\u4efd\u4fdd\u62a4\u5728\u9014\u7f13\u5b58\u4ee3\u6b21\u3002' : `Routine content ${i}.`}`))
@@ -74,7 +75,6 @@ test('Markdown memory end to end: cold recall, journals, fresh sessions, externa
   const cold = await f.run(f.agent, 'MVP_COMMON \u7f13\u5b58\u4ee3\u6b21\u590d\u73b0')
   assert.match(recallOf(cold), /\u7528 entry \u8eab\u4efd\u4fdd\u62a4/, 'the first task recalls from an unindexed vault without warmup')
 
-  // "PDF export acceptance": "confirm browser focus before exporting".
   const saved = await f.invoke('project_memory_save', { key: 'export-focus', title: '\u8bba\u6587\u5bfc\u51fa\u9a8c\u6536', kind: 'pitfall',
     summary: '\u8bba\u6587\u5bfc\u51fa\u524d\u786e\u8ba4\u6d4f\u89c8\u5668\u7126\u70b9\u3002', evidence: '\u672c\u5730\u9a8c\u6536\u5939\u5177\u3002', files: [] })
   assert.equal(saved.isError, false, JSON.stringify(saved.content))
@@ -86,17 +86,18 @@ test('Markdown memory end to end: cold recall, journals, fresh sessions, externa
   for (const file of journals) {
     const journal = decodeNote(await readFile(join(journalDir, file), 'utf8'))
     assert.equal(journal.meta.dsh_status, 'completed'); assert.match(journal.body, /not been independently verified/)
+    assert(Number.isInteger(journal.meta.dsh_end_seq), 'journal records authoritative endSeq')
   }
   const modelCalls = f.requests.length
   const fresh = await f.create('fresh')
   const recalled = recallOf(await f.run(fresh, '\u68c0\u67e5\u8bba\u6587\u5bfc\u51fa\u4e0e\u6d4f\u89c8\u5668\u7126\u70b9'))
   assert.match(recalled, /Verified findings:[\s\S]*\u786e\u8ba4\u6d4f\u89c8\u5668\u7126\u70b9/)
+  assert(!recalled.includes('Unverified task history'), 'automatic recall excludes unverified journals by default')
   assert(recalled.length <= 6000)
   assert.equal(f.requests.length, modelCalls + 1, 'capture and recall make no extra model call')
 
   const interrupted = await f.create('interrupted')
   const entered = f.holdNext()
-  // "abort the acceptance fixture"
   interrupted.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '\u4e2d\u6b62\u9a8c\u6536\u5939\u5177' }] }))
   await entered; interrupted.cancel({ kind: 'user' }); await interrupted.whenIdle(); f.release()
   await eventually(async () => {
@@ -107,7 +108,6 @@ test('Markdown memory end to end: cold recall, journals, fresh sessions, externa
   }, 'the aborted turn was not recorded as aborted')
 
   const raw = await readFile(saved.value.path, 'utf8')
-  // "export the paper after the zebra-strawberry acceptance" plus a marker.
   await writeFile(saved.value.path, raw.replace('\u8bba\u6587\u5bfc\u51fa\u524d\u786e\u8ba4\u6d4f\u89c8\u5668\u7126\u70b9\u3002', '\u8bba\u6587\u5bfc\u51fa\u5148\u6838\u5bf9\u6591\u9a6c\u8349\u8393\u9a8c\u6536 MVP_EDIT_MARKER\u3002'))
   const edited = (await f.invoke('project_memory_search', { query: 'MVP_EDIT_MARKER' })).value.records[0]
   assert.equal(edited.key, 'export-focus'); assert.notEqual(edited.revision, saved.value.revision)
@@ -118,21 +118,18 @@ test('Markdown memory end to end: cold recall, journals, fresh sessions, externa
   assert.deepEqual((await f.invoke('project_memory_search', { query: '\u8bba\u6587\u5bfc\u51fa' }, foreign)).value.records.map(r => r.key), ['foreign-export'])
   assert.deepEqual((await f.invoke('project_memory_search', { query: 'OTHER_PROJECT_ONLY' })).value.records, [])
 
-  // Vault outage: recall says so, and the task still completes.
   await rename(f.root, `${f.root}-offline`)
   const offline = await f.create('offline')
   assert.match(recallOf(await f.run(offline, '\u8bba\u6587\u5bfc\u51fa MVP_EDIT_MARKER')), /Project memory is unavailable \(VAULT_MISSING\)/)
   await rename(`${f.root}-offline`, f.root)
 
-  // A configured scanner that is missing withholds memory but not the task.
   await f.reload({ betterleaksCommand: join(f.dir, 'missing-secret-scanner') })
   const scan = await f.create('scanner-outage')
   const withheld = recallOf(await f.run(scan, '\u8bba\u6587\u5bfc\u51fa MVP_EDIT_MARKER'))
   assert.match(withheld, /withheld \(SCANNER_NOT_FOUND\)/); assert(!withheld.includes('\u6591\u9a6c'))
-  const events = Array.from({ length: scan.session.seq + 1 }, (_, i) => scan.session.eventAt(i)).filter(Boolean)
+  const events = await scan.session.readEvents(0, scan.session.seq)
   assert.equal(events.at(-1).type, 'turn/end')
 
-  // Restart: the catalog is reused and the first recall rereads nothing unchanged.
   await f.reload({})
   const restarted = await f.create('restarted')
   assert.match(recallOf(await f.run(restarted, '\u8bba\u6587\u5bfc\u51fa MVP_EDIT_MARKER')), /\u6591\u9a6c\u8349\u8393/)

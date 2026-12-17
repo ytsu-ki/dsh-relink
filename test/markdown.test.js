@@ -17,7 +17,7 @@ const put = async (w, folder, key, body, meta) => {
   return path
 }
 
-test('Markdown is canonical: the 0.5.x layout is kept and human edits change revisions', async t => {
+test('Markdown is canonical: the 0.5.x/0.6.x layout is kept and human edits change revisions', async t => {
   const w = await workspace(t), service = memoryService(t, w, 'markdown')
   const saved = await service.save(w.project, hanFact, 'session-a')
   assert.equal(saved.path, join(w.vault, 'projects', scopeOf(w.project), 'facts', 'han-viewport.md'))
@@ -26,7 +26,6 @@ test('Markdown is canonical: the 0.5.x layout is kept and human edits change rev
   assert.match(raw, /## Conclusion\n[\s\S]*## Evidence\n[\s\S]*## Search terms\n/)
   const [record] = (await service.search(w.project, '\u9a8c\u6536\u5f39\u7a97')).records
   assert.equal(record.summary, hanFact.summary); assert.equal(record.evidence, hanFact.evidence); assert.equal(record.revision, saved.revision)
-  // An Obsidian edit: "revised the steps in Obsidian" replaces the conclusion.
   await writeFile(saved.path, raw.replace(hanFact.summary, '\u5728 Obsidian \u4e2d\u4fee\u8ba2\u4e86\u9a8c\u6536\u5f39\u7a97\u6b65\u9aa4\u3002'))
   const edited = (await service.search(w.project, '\u9a8c\u6536\u5f39\u7a97')).records[0]
   assert.match(edited.summary, /Obsidian/); assert.notEqual(edited.revision, saved.revision)
@@ -40,7 +39,6 @@ test('Markdown is canonical: the 0.5.x layout is kept and human edits change rev
 
 test('generated search terms are not evidence and earlier section headings stay readable', async t => {
   const w = await workspace(t), service = memoryService(t, w, 'markdown')
-  // Headings written by earlier versions: "conclusion", "evidence", "search terms".
   await put(w, 'facts', 'legacy-headings', '# Legacy note\n\n## \u7ed3\u8bba\nVerified visible conclusion about rollback tokens.\n\n## \u8bc1\u636e\nOld evidence line.\n\n## \u68c0\u7d22\u8bcd\nindexonlymarker')
   await put(w, 'facts', 'english-headings', '# English\n\n## Conclusion\nAnother conclusion about rollback tokens.\n\n## Evidence\nNew evidence line.\n\n## Search terms\nindexonlymarker')
   assert.deepEqual((await service.search(w.project, 'indexonlymarker')).records, [])
@@ -67,13 +65,19 @@ test('private notes never enter results or the derived catalog, including notes 
   assert(!dump.includes('PRIVATE_MARKER') && !dump.includes('quokka') && !dump.includes('\u9690\u79c1'))
 })
 
-test('task journals are labelled unverified, capped in recall and outranked by verified findings', async t => {
-  const w = await workspace(t), service = memoryService(t, w, 'markdown')
-  const store = service.storeFor(w.project)
+test('task journals are gated by captureTaskRecords, deduplicated by endSeq and outranked by verified findings', async t => {
+  const w = await workspace(t)
+  const disabled = memoryService(t, w, 'markdown', { captureTaskRecords: false })
   const turn = (i, status, prompt) => ({ prompt, reply: 'Checked the export dialog focus.', status, tools: ['read_file', 'read_file', 'bash'], sessionId: 'session-a', turn: i, endSeq: 10 + i, time: Date.now() })
+  const skipped = await disabled.recordTurn(w.project, turn(1, 'completed', 'Should skip'))
+  assert.equal(skipped.created, false); assert.equal(skipped.reason, 'capture-disabled')
+  await disabled.close()
+
+  const service = memoryService(t, w, 'markdown', { captureTaskRecords: true })
+  const store = service.storeFor(w.project)
   for (const [i, status] of ['completed', 'failed', 'aborted'].entries()) {
-    const first = await store.writeJournal(w.project, turn(i + 1, status, `Check the PDF export dialog focus api_key=private-secret-value ${status}`))
-    const again = await store.writeJournal(w.project, turn(i + 1, status, `Check the PDF export dialog focus ${status}`))
+    const first = await service.recordTurn(w.project, turn(i + 1, status, `Check the PDF export dialog focus api_key=private-secret-value ${status}`))
+    const again = await service.recordTurn(w.project, turn(i + 1, status, `Check the PDF export dialog focus ${status}`))
     assert.equal(first.created, true); assert.equal(again.created, false, 'repeated end events do not duplicate journals')
   }
   const files = await readdir(join(store.folder(w.project), 'journal'))
@@ -85,6 +89,7 @@ test('task journals are labelled unverified, capped in recall and outranked by v
   }
   const history = await service.search(w.project, 'PDF export dialog focus')
   assert(history.records.length >= 2 && history.records.every(r => r.kind === 'task-record' && r.status !== 'verified'))
+  assert.equal((await service.search(w.project, 'PDF export dialog focus', { maxTaskRecords: 0 })).records.length, 0)
   assert.equal((await service.search(w.project, 'PDF export dialog focus', { maxTaskRecords: 1 })).records.length, 1)
   await service.save(w.project, { ...fact, key: 'export-focus', title: 'PDF export dialog focus', summary: 'Focus the browser window before exporting the PDF so the dialog opens in front.', evidence: 'Export fixture passed after focusing.' }, 's')
   const mixed = await service.search(w.project, 'PDF export dialog focus')
@@ -103,7 +108,6 @@ test('malformed notes, foreign projects and Basic Memory 0.24 permalink backfill
   assert.equal(result.status, 'ok'); assert.deepEqual(result.records.map(r => r.key), ['wombat-migration'])
   assert.equal(result.diagnostics.invalid_notes, 2)
   const before = result.records[0].revision
-  // Basic Memory 0.24 writes a permalink into frontmatter during scans.
   await writeFile(path, (await readFile(path, 'utf8')).replace('---\ntitle:', '---\npermalink: projects/wombat-migration\ntitle:'))
   const after = (await service.search(w.project, 'wombat migration')).records[0]
   assert.equal(after.key, 'wombat-migration'); assert.notEqual(after.revision, before)
@@ -129,19 +133,34 @@ test('vault symlinks cannot redirect notes, captures or facts outside the vault'
   assert.equal(redact(redact('Authorization: Bearer abc1234567890')), 'Authorization=[credential omitted]')
 })
 
-test('turn extraction keeps request, final reply and tool names only; subagent turns are skipped', async () => {
+test('async turn extraction reads via readEvents, skips inherited fork turns and preserves turn cwd/host', async () => {
   const { extractTurn } = await import('../lib/dsh/capture.js')
   const events = [
-    { type: 'turn/start', data: { turn: 2 } },
-    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the export dialog' }] } },
-    { type: 'user/message', data: { source: { kind: 'dsh-memory-team' }, content: [{ type: 'text', text: 'recalled context' }] } },
-    { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'hidden reasoning' }, { type: 'tool-call', name: 'read_file', arguments: 'private arguments' }] } } },
-    { type: 'tool/call', data: { name: 'read_file', arguments: 'private arguments' } },
-    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Export dialog verified.' }] } } },
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Inherited parent prompt' }] } },
+    { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Parent reply' }] } } },
+    { seq: 3, type: 'turn/end', time: 1, data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 4, type: 'workspace-root/change', data: { cwd: '/tmp/wt-a' } },
+    { seq: 5, type: 'turn/start', data: { turn: 2 } },
+    { seq: 6, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the export dialog' }] } },
+    { seq: 7, type: 'user/message', data: { source: { kind: 'plugin:dsh-relink', form: 'recall' }, content: [{ type: 'text', text: 'recalled context' }] } },
+    { seq: 8, type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'hidden reasoning' }, { type: 'tool-call', name: 'read_file', arguments: 'private arguments' }] } } },
+    { seq: 9, type: 'tool/call', data: { name: 'read_file', arguments: 'private arguments' } },
+    { seq: 10, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Export dialog verified.' }] } } },
   ]
-  const session = origin => ({ header: { id: 'session-x', origin }, eventAt: seq => events[seq] })
-  const turn = extractTurn(session('user'), { seq: events.length, time: 5, data: { turn: 2, reason: { kind: 'completed' } } })
-  assert.deepEqual(turn, { prompt: 'Check the export dialog', reply: 'Export dialog verified.', status: 'completed', tools: ['read_file'], sessionId: 'session-x', turn: 2, endSeq: events.length, time: 5 })
-  assert(!JSON.stringify(turn).includes('hidden reasoning') && !JSON.stringify(turn).includes('private arguments') && !JSON.stringify(turn).includes('recalled context'))
-  assert.equal(extractTurn(session('subagent'), { seq: events.length, time: 5, data: { turn: 2, reason: { kind: 'completed' } } }), null)
+  const session = (origin, inherited = 4) => ({
+    header: { id: 'session-x', origin, cwd: '/tmp/main' },
+    inheritedEventCount: inherited,
+    async readEvents(from, to) { return events.slice(from, to) },
+  })
+  const inheritedTurn = await extractTurn(session('user', 4), events[3])
+  assert.equal(inheritedTurn, null, 'inherited turns before inheritedEventCount are skipped')
+  const own = await extractTurn(session('user', 4), { seq: events.length, time: 5, data: { turn: 2, reason: { kind: 'completed' } } })
+  assert.deepEqual(own, {
+    prompt: 'Check the export dialog', reply: 'Export dialog verified.', status: 'completed',
+    tools: ['read_file'], sessionId: 'session-x', turn: 2, endSeq: events.length, time: 5,
+    cwd: '/tmp/wt-a', host: null,
+  })
+  assert(!JSON.stringify(own).includes('hidden reasoning') && !JSON.stringify(own).includes('private arguments') && !JSON.stringify(own).includes('recalled context'))
+  assert.equal(await extractTurn(session('subagent', 0), { seq: events.length, time: 5, data: { turn: 2, reason: { kind: 'completed' } } }), null)
 })

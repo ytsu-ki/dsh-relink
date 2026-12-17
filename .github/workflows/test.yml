@@ -30,12 +30,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [22, 24]
+        node: [24]
         include:
           - os: windows-latest
-            node: 22.17.0
-          - os: windows-latest
-            node: 24.18.0
+            node: 24.22.3
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

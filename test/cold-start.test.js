@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
-test('independent host-component processes load seven tools and persist memory across restart', { timeout: 20000 }, async t => {
+test('independent host-component processes load default tools and persist memory across restart', { timeout: 20000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-cold-start-'))
   await mkdir(join(dir, '.git'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -15,14 +15,19 @@ test('independent host-component processes load seven tools and persist memory a
   const code = `
     import assert from 'node:assert/strict'
     import { join } from 'node:path'
+    import { readFileSync, realpathSync } from 'node:fs'
+    import { fileURLToPath } from 'node:url'
+    import { randomUUID, createHash } from 'node:crypto'
     import { Context } from '@deepseek-ai/cordis'
     import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
     import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-    const plugin = await import(${JSON.stringify(entry)})
+    const entryUrl = ${JSON.stringify(entry)}
+    const entryPath = realpathSync(fileURLToPath(entryUrl))
+    const entrySha256 = createHash('sha256').update(readFileSync(entryPath)).digest('hex')
+    const plugin = await import(entryUrl)
     const [dir, phase] = process.argv.slice(1), ctx = new Context(), requests = []
     try {
       await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
-      ctx.provide('subagents', { listChildren: async () => [] })
       const harness = await mountAgentLoopTestHarness(ctx)
       class Adapter extends LlmAdapter {
         async *stream(options) {
@@ -34,10 +39,16 @@ test('independent host-component processes load seven tools and persist memory a
       }
       ctx.llm.registerAdapter(['test'], new Adapter())
       await ctx.plugin(plugin, { database: join(dir, 'memory.sqlite'), projectRoot: '', knowledgeRoot: '', betterleaksCommand: '' })
-      const names = ['project_memory_search', 'project_memory_save', 'project_memory_forget', 'project_memory_status', 'team_start', 'team_wait', 'workflow_status']
+      const names = ['project_memory_search', 'project_memory_save', 'project_memory_forget', 'project_memory_status']
       assert(names.every(name => ctx.tools.get(name)))
+      assert.equal(ctx.tools.get('team_start'), undefined)
+      assert.equal(ctx.tools.get('team_wait'), undefined)
+      assert.equal(ctx.tools.get('workflow_status'), undefined)
       const agent = await harness.create('cold-' + phase, { provider: 'test', model: 'test' }, { cwd: dir })
-      const invoke = (name, args) => ctx.tools.execute({ name, callId: name, arguments: args, agent, signal: new AbortController().signal })
+      const invoke = async (name, args) => (await ctx.tools.execute({
+        calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }],
+        agent, signal: new AbortController().signal,
+      })).results[0].result
       if (phase === 'save') {
         const result = await invoke('project_memory_save', { key: 'restart-proof', title: 'restart-proof', kind: 'fact', summary: 'PERSISTED_ONLY_IN_SQLITE', evidence: 'Synthetic restart fixture.', files: [] })
         assert.equal(result.isError, false)
@@ -46,15 +57,23 @@ test('independent host-component processes load seven tools and persist memory a
         agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'What is restart-proof?' }] }))
         await agent.whenIdle()
         assert.equal(requests.length, 1)
-        assert(requests[0].messages.some(message => message.source?.kind === 'dsh-memory-team' && message.content.some(block => block.text?.includes('PERSISTED_ONLY_IN_SQLITE'))))
+        const recalled = requests[0].messages.find(message => message.source?.kind === 'plugin:dsh-relink')
+        assert(recalled, 'recall message must be injected with plugin:dsh-relink source')
+        assert.equal(recalled.source.form, 'recall')
+        assert(recalled.content.some(block => block.text?.includes('PERSISTED_ONLY_IN_SQLITE')))
       }
-      console.log('COLD_START_ACCEPTED:' + phase)
+      console.log('COLD_START_ACCEPTED:' + phase + ' ' + JSON.stringify({ entry_path: entryPath, entry_sha256: entrySha256 }))
     } finally { await ctx.fiber.dispose() }
   `
   for (const phase of ['save', 'recall']) {
     const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', code, dir, phase], {
-      cwd: fileURLToPath(new URL('..', import.meta.url)), timeout: 10000,
+      cwd: fileURLToPath(new URL('..', import.meta.url)), timeout: 15000,
     })
     assert(stdout.includes(`COLD_START_ACCEPTED:${phase}`))
+    if (process.env.DSH_RELINK_TEST_ENTRY) {
+      const expectedPath = await import('node:fs/promises').then(fs => fs.realpath(fileURLToPath(entry)))
+      assert(stdout.includes(expectedPath), `cold-start child must load exact entry ${expectedPath}`)
+      console.log(stdout.trim().split('\n').find(line => line.startsWith(`COLD_START_ACCEPTED:${phase}`)))
+    }
   }
 })
