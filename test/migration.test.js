@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { execFile } from 'node:child_process'
@@ -37,7 +37,9 @@ test('a 0.5.x/0.6.x SQLite database is used in place and new writes stay rollbac
   const service = memoryService(t, w, 'sqlite')
   const [legacy] = (await service.search(w.project, 'product cache invalidation after price imports')).records
   assert.equal(legacy.key, 'legacy-cache'); assert.equal(legacy.revision, 3)
-  await service.save(w.project, { key: 'legacy-cache', title: 'Legacy cache invalidation rule', kind: 'fact', summary: 'Invalidate the product cache after price and stock imports.', evidence: 'Updated import job log.', files: [], expected_revision: 3 }, 'new-session')
+  assert(typeof legacy.revision_token === 'string' && legacy.revision_token.startsWith('rt1.'))
+  await assert.rejects(service.save(w.project, { key: 'legacy-cache', title: 'Legacy cache invalidation rule', kind: 'fact', summary: 'No token.', evidence: 'Fail.', files: [], expected_revision: 3 }, 'new-session'), error => error.code === 'REVISION_TOKEN_REQUIRED')
+  await service.save(w.project, { key: 'legacy-cache', title: 'Legacy cache invalidation rule', kind: 'fact', summary: 'Invalidate the product cache after price and stock imports.', evidence: 'Updated import job log.', files: [], expected_revision: 3, expected_revision_token: legacy.revision_token }, 'new-session')
   await service.save(w.project, fact, 'new-session')
   await service.close()
   const db = new DatabaseSync(w.database, { readOnly: true })
@@ -118,6 +120,10 @@ test('upgrade, concurrent external edit, interrupt recovery and downgrade preser
   const editedHash = await sha(legacyNote)
   await assert.rejects(
     rwMd.save(w.project, { key: 'legacy-note', title: 'Legacy walrus rule', kind: 'fact', summary: 'Stale plugin overwrite.', evidence: 'Stale.', files: [], expected_revision: current.revision }, 's'),
+    error => error.code === 'REVISION_TOKEN_REQUIRED',
+  )
+  await assert.rejects(
+    rwMd.save(w.project, { key: 'legacy-note', title: 'Legacy walrus rule', kind: 'fact', summary: 'Stale plugin overwrite.', evidence: 'Stale.', files: [], expected_revision: current.revision, expected_revision_token: current.revision_token }, 's'),
     error => error.code === 'REVISION_CONFLICT',
   )
   assert.equal(await sha(legacyNote), editedHash, 'rejected concurrent save preserves external edit byte-for-byte')
@@ -142,6 +148,9 @@ test('the migration helper reports data and removes only the derived files it is
   const report = await run()
   assert.equal(report.database.records, 1); assert.equal(report.database.user_version, 1)
   assert.deepEqual(report.vault.notes, { facts: 1, journal: 0 })
+  assert.equal(report.ledgers.protected_from_cleanup, true)
+  assert.equal(report.ledgers.healthy, 1)
+  assert.equal(report.consistency.ready, true)
   assert.deepEqual(report.derived.legacy_snapshots, [snapshot]); assert.equal(report.derived.catalogs.length, 1)
   assert.deepEqual(report.removed, [])
   const cleaned = await run('--remove-legacy-snapshots')
@@ -149,6 +158,7 @@ test('the migration helper reports data and removes only the derived files it is
   assert.deepEqual((await readdir(join(w.state, 'recall-index'))).filter(name => name.endsWith('.json')), [])
   assert.equal((await run()).derived.catalogs.length, 1, 'catalogs stay unless explicitly removed')
   await run('--remove-catalogs')
+  assert.equal((await run()).ledgers.healthy, 1, 'operation ledger is never removed by derived cleanup flags')
   const reopened = memoryService(t, w, 'markdown')
   assert.equal((await reopened.search(w.project, 'viewport-check')).records[0].key, 'viewport-check', 'removed catalogs are rebuilt from Markdown')
 })
@@ -248,14 +258,27 @@ test('real git worktree upgrade preserves legacy 0.6.x worktree records across S
   await roSqlite.close()
   assert.equal(await sha(w.database), dbHashBeforeRo, 'readOnly lookup of legacy worktree SQLite keeps bytes identical')
 
-  // Updating the legacy SQLite record with its revision migrates the updated version cleanly into mainRepo.
+  // Updating the legacy SQLite record with its revision + token migrates cleanly into mainRepo.
   const rwSqlite = memoryService(t, w, 'sqlite')
+  await assert.rejects(rwSqlite.save(wtScope, {
+    key: 'legacy-cache', title: 'Legacy cache invalidation rule', kind: 'fact',
+    summary: 'Blind create must not clobber legacy.', evidence: 'Fail.', files: [],
+  }, 'v07-wt'), error => error.code === 'REVISION_CONFLICT')
   const updated = await rwSqlite.save(wtScope, {
     key: 'legacy-cache', title: 'Legacy cache invalidation rule', kind: 'fact',
     summary: 'Updated from worktree after 0.7 upgrade.', evidence: 'Worktree upgrade.', files: [],
     expected_revision: roSqliteFound.records[0].revision,
+    expected_revision_token: roSqliteFound.records[0].revision_token,
   }, 'v07-wt')
   assert.equal(updated.revision, 1)
+  assert(typeof updated.revision_token === 'string' && updated.revision_token !== roSqliteFound.records[0].revision_token)
+  // Old legacy token cannot overwrite or delete the newly migrated generation.
+  await assert.rejects(rwSqlite.save(wtScope, {
+    key: 'legacy-cache', title: 'Stale legacy token', kind: 'fact',
+    summary: 'Must reject.', evidence: 'Fail.', files: [],
+    expected_revision: roSqliteFound.records[0].revision,
+    expected_revision_token: roSqliteFound.records[0].revision_token,
+  }, 'v07-wt'), error => error.code === 'REVISION_CONFLICT')
   const afterUpdate = await rwSqlite.search(wtScope, 'Updated from worktree after 0.7 upgrade')
   assert.equal(afterUpdate.status, 'ok')
   assert.equal(afterUpdate.records.length, 1)
@@ -273,17 +296,22 @@ test('real git worktree upgrade preserves legacy 0.6.x worktree records across S
   }, '# Legacy worktree osprey check\n\n## Conclusion\nOsprey rule recorded in 0.6 worktree.\n\n## Evidence\n0.6 log.\n\n## Search terms\nosprey worktree'))
   const legacyMdHash = await sha(legacyMdPath)
 
-  // knowledgeProject configured to wtDir must NOT silently switch from Markdown to SQLite.
-  const pinnedToWt = memoryService(t, w, 'markdown', { markdownProject: wtDir })
+  // knowledgeProject configured to wtDir resolves to canonical mainRepo so BOTH main and worktree route to Markdown.
+  const mdState = join(w.dir, 'md-pinned-state')
+  const mdDb = join(w.dir, 'md-pinned-unused.sqlite')
+  const pinnedToWt = memoryService(t, { ...w, state: mdState, database: mdDb }, 'markdown', { markdownProject: wtDir })
+  const mainScope = await projectScope(mainRepo)
   assert.equal(pinnedToWt.usesMarkdown(wtScope), true, 'knowledgeProject=wtDir must stay on Markdown backend')
+  assert.equal(pinnedToWt.usesMarkdown(mainScope), true, 'knowledgeProject=wtDir resolves to canonical mainRepo so main checkout also routes to Markdown')
   const mdFound = await pinnedToWt.search(wtScope, 'osprey rule worktree')
   assert.equal(mdFound.status, 'ok')
   assert.equal(mdFound.diagnostics.backend, 'markdown')
   assert.equal(mdFound.diagnostics.legacy_worktree_records, 1)
   assert.equal(mdFound.records[0].key, 'wt-legacy-note')
   assert.equal(await sha(legacyMdPath), legacyMdHash, 'reading legacy worktree Markdown never mutates original file')
-  // Forget removes the legacy worktree Markdown note safely into trash.
-  const forgotten = await pinnedToWt.forget(wtScope, 'wt-legacy-note', mdFound.records[0].revision)
+  // Forget requires current revision_token and removes the legacy worktree Markdown note safely into trash.
+  await assert.rejects(pinnedToWt.forget(wtScope, 'wt-legacy-note', mdFound.records[0].revision), error => error.code === 'REVISION_TOKEN_REQUIRED')
+  const forgotten = await pinnedToWt.forget(wtScope, 'wt-legacy-note', mdFound.records[0].revision, mdFound.records[0].revision_token)
   assert.equal(forgotten.forgotten, 'wt-legacy-note')
   assert.equal((await pinnedToWt.search(wtScope, 'osprey rule worktree')).status, 'no-match')
   await pinnedToWt.close()
@@ -333,7 +361,8 @@ test('real git worktree upgrade preserves legacy 0.6.x worktree records across S
     await oldMd.save(oldProject, { key: 'wt06-md', title: 'Real 0.6 wt markdown puffin', kind: 'fact', summary: 'Puffin written by real 0.6 in linked worktree.', evidence: '0.6.', files: [] }, 's06')
     await oldSql.close(); await oldMd.close(); oldScanner.close()
 
-    const newSql = memoryService(t, { ...w, database: rtDb }, 'sqlite')
+    const rtSqlState = join(w.dir, 'real-wt-rt-sql-state')
+    const newSql = memoryService(t, { ...w, database: rtDb, state: rtSqlState }, 'sqlite')
     const newMd = memoryService(t, { ...w, vault: rtVault, state: rtState }, 'markdown')
     assert.equal((await newSql.search(cleanScope, 'cormorant')).status, 'ok')
     assert.equal((await newMd.search(cleanScope, 'puffin')).status, 'ok')
@@ -397,6 +426,7 @@ for (const backend of ['sqlite', 'markdown']) {
       key: 'deploy-rule', title: 'Modern glider policy', kind: 'fact',
       summary: `Follow ${newPhrase} for every release.`, evidence: 'Migrated in 0.7.', files: [],
       expected_revision: foundLegacy.records[0].revision,
+      expected_revision_token: foundLegacy.records[0].revision_token,
     }, 'v07-s1')
     assert.equal((await s1.search(wtScope, newPhrase)).status, 'ok')
     // Searching the OLD phrase must NOT resurrect the legacy copy!
@@ -408,10 +438,11 @@ for (const backend of ['sqlite', 'markdown']) {
       key: 'deploy-rule', title: 'Refined airship rule', kind: 'fact',
       summary: `Apply ${v2Phrase} consistently.`, evidence: 'Second update.', files: [],
       expected_revision: migrated.revision,
+      expected_revision_token: migrated.revision_token,
     }, 'v07-s1')
     assert.equal((await s1.search(wtScope, v2Phrase)).status, 'ok')
     assert.equal((await s1.search(wtScope, oldPhrase)).status, 'no-match')
-    await s1.forget(mainScope, 'deploy-rule', updated.revision)
+    await s1.forget(mainScope, 'deploy-rule', updated.revision, updated.revision_token)
     await s1.close()
 
     // 3. Simulated process restart: brand-new MemoryService instance MUST NOT resurrect the deleted legacy record!
@@ -491,19 +522,29 @@ for (const backend of ['sqlite', 'markdown']) {
       }
     }
 
-    // 1. Migrate from wt1 into mainRepo (so primary holds MAIN_MIGRATED_CONDOR).
+    // 1. Two unmasked legacy worktrees with the same key trigger KEY_CONFLICT until explicit source selection.
     const s1 = memoryService(t, w, backend)
     const foundWt1 = await s1.search(wt1Scope, 'WT1_LEGACY_ALBATROSS')
-    assert.equal(foundWt1.status, 'ok')
+    assert.equal(foundWt1.status, 'degraded')
+    assert.equal(foundWt1.diagnostics.degraded, 'key-conflict')
+    assert.equal(foundWt1.records[0].key, 'shared-deploy')
+    await assert.rejects(s1.save(wt1Scope, {
+      key: 'shared-deploy', title: 'Main migrated condor', kind: 'fact',
+      summary: 'Active rule MAIN_MIGRATED_CONDOR.', evidence: 'Migrated.', files: [],
+      expected_revision: foundWt1.records[0].revision,
+      expected_revision_token: foundWt1.records[0].revision_token,
+    }, 's1'), error => error.code === 'KEY_CONFLICT')
     const migrated = await s1.save(wt1Scope, {
       key: 'shared-deploy', title: 'Main migrated condor', kind: 'fact',
       summary: 'Active rule MAIN_MIGRATED_CONDOR.', evidence: 'Migrated.', files: [],
       expected_revision: foundWt1.records[0].revision,
+      expected_revision_token: foundWt1.records[0].revision_token,
+      conflict_resolution: 'select_source',
     }, 's1')
     const tombstoneFile = s1.tombstonePath(mainRepo)
     await s1.close()
 
-    // 2. Real plugin delete path SIGKILL between write-ahead tombstone and primary deletion!
+    // 2. Real plugin delete path SIGKILL between write-ahead ledger PREPARED and primary deletion!
     const lib = new URL('../lib/', import.meta.url).href
     const killDelete = async (phase) => {
       const childScript = `
@@ -511,7 +552,7 @@ for (const backend of ['sqlite', 'markdown']) {
         const { SecretScanner } = await import(${JSON.stringify(lib + 'core/secrets.js')})
         const { SqliteStore } = await import(${JSON.stringify(lib + 'stores/sqlite-store.js')})
         const { MarkdownStore } = await import(${JSON.stringify(lib + 'stores/markdown-store.js')})
-        const [backend, phase, db, vault, state, project, wtPath, rev] = process.argv.slice(1)
+        const [backend, phase, db, vault, state, project, wtPath, rev, token] = process.argv.slice(1)
         const scanner = new SecretScanner()
         const onDeletePhase = async (hit) => {
           if (hit !== phase) return
@@ -523,10 +564,10 @@ for (const backend of ['sqlite', 'markdown']) {
           sqlite: () => new SqliteStore(db),
           markdown: backend === 'markdown' ? () => new MarkdownStore({ root: vault, stateDir: state, scanner }) : null,
         })
-        await svc.forget({ host: 'local', remote: false, project, checkoutDir: wtPath, cwd: wtPath }, 'shared-deploy', Number(rev))
+        await svc.forget({ host: 'local', remote: false, project, checkoutDir: wtPath, cwd: wtPath }, 'shared-deploy', Number(rev), token)
         await svc.close()
       `
-      const child = spawn(process.execPath, ['--input-type=module', '--eval', childScript, backend, phase, w.database, w.vault, w.state, mainRepo, wt1, String(migrated.revision)], { stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, ['--input-type=module', '--eval', childScript, backend, phase, w.database, w.vault, w.state, mainRepo, wt1, String(migrated.revision), migrated.revision_token], { stdio: ['ignore', 'pipe', 'pipe'] })
       let stderr = ''
       child.stderr.on('data', c => { stderr += c })
       await new Promise((resolve, reject) => {
@@ -542,15 +583,24 @@ for (const backend of ['sqlite', 'markdown']) {
 
     await killDelete('after-tombstone-before-forget')
 
-    // 3. After mid-delete SIGKILL (tombstone written, primary not yet deleted):
-    //    NEITHER wt1 NOR wt2 can resurrect old copies, and retrying forget() completes recovery cleanly!
+    // 3. After mid-delete SIGKILL (ledger PREPARED written, primary not yet deleted):
+    //    NEITHER wt1 NOR wt2 resurrects old copies, pending key is withheld with degraded status (never healthy no-match),
+    //    and retrying forget() with the original token completes recovery cleanly!
     const s2 = memoryService(t, w, backend)
-    assert.equal((await s2.search(wt1Scope, 'WT1_LEGACY_ALBATROSS')).status, 'no-match')
-    assert.equal((await s2.search(wt2Scope, 'WT2_LEGACY_PELICAN')).status, 'no-match', 'other worktree legacy copy must stay suppressed during interrupted delete')
-    assert.equal((await s2.search(wt2Scope, 'MAIN_MIGRATED_CONDOR')).status, 'ok', 'primary record still intact until retry completes')
+    const wt1During = await s2.search(wt1Scope, 'WT1_LEGACY_ALBATROSS')
+    assert.deepEqual(wt1During.records, [])
+    assert.equal(wt1During.status, 'degraded')
+    assert.equal(wt1During.diagnostics.degraded, 'delete-pending')
+    const wt2During = await s2.search(wt2Scope, 'WT2_LEGACY_PELICAN')
+    assert.deepEqual(wt2During.records, [], 'other worktree legacy copy must stay suppressed during interrupted delete')
+    assert.equal(wt2During.status, 'degraded')
+    const primaryDuring = await s2.search(wt2Scope, 'MAIN_MIGRATED_CONDOR')
+    assert.deepEqual(primaryDuring.records, [], 'pending-delete key must not be recalled before reconciliation')
+    assert.equal(primaryDuring.status, 'degraded')
     // Retry forget() recovers cleanly and deletes the primary record.
-    const removed = await s2.forget(wt1Scope, 'shared-deploy', migrated.revision)
+    const removed = await s2.forget(wt1Scope, 'shared-deploy', migrated.revision, migrated.revision_token)
     assert.equal(removed.forgotten, 'shared-deploy')
+    assert.equal(removed.outcome, 'COMMITTED')
     await s2.close()
 
     // 4. Fresh restart after recovered delete: main, wt1 and wt2 ALL stay empty (zero resurrection).
@@ -561,7 +611,8 @@ for (const backend of ['sqlite', 'markdown']) {
     assert.deepEqual((await s3.search(wt2Scope, '', { includeStale: true })).records, [])
     await s3.close()
 
-    // 5. Corrupt tombstone file fails closed: NEVER falls back to exposing legacy copies, reports degraded, and refuses overwrites.
+    // 5. Corrupt v1 tombstone file fails closed: NEVER falls back to exposing legacy copies, reports degraded, and refuses writes.
+    await mkdir(dirname(tombstoneFile), { recursive: true })
     await writeFile(tombstoneFile, '{CORRUPT_TOMBSTONE_JSON')
     const s4 = memoryService(t, w, backend)
     const corruptWt1 = await s4.search(wt1Scope, 'WT1_LEGACY_ALBATROSS')
@@ -572,7 +623,7 @@ for (const backend of ['sqlite', 'markdown']) {
     assert.equal(corruptWt2.status, 'degraded')
     assert.deepEqual(corruptWt2.records, [], 'corrupt tombstone must fail closed instead of exposing wt2 legacy copy')
     await assert.rejects(
-      s4.markLegacySuperseded(mainRepo, '*', 'another-key'),
+      s4.save(mainScope, { key: 'another-key', title: 'Blocked', kind: 'fact', summary: 'Blocked by corrupt v1 tombstone.', evidence: 'Check.', files: [] }, 's4'),
       error => error.code === 'LEGACY_STATE_UNREADABLE',
     )
     await s4.close()

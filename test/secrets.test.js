@@ -103,7 +103,7 @@ test('a configured scanner that fails withholds recall, saves, journals and outb
   assert.equal(result.status, 'withheld'); assert.equal(result.diagnostics.code, 'SCANNER_EXECUTION_FAILED')
   assert.deepEqual(result.records, [])
   await assert.rejects(service.save(project, { key: 'k', title: 'Title here', kind: 'fact', summary: 'A summary.', evidence: 'Evidence.', files: [] }, 's'), /withheld/)
-  await assert.rejects(service.forget(project, 'existing', 1), /withheld/)
+  await assert.rejects(service.forget(project, 'existing', 1, 'rt1.placeholder'), /withheld/)
   await assert.rejects(service.recordTurn(project, { prompt: 'Check SYNTHETIC_CREDENTIAL', reply: 'ok', status: 'completed', tools: [], sessionId: 's', turn: 1, endSeq: 3, time: Date.now() }), /withheld/)
   await assert.rejects(service.sanitizeOutbound({ query: 'SYNTHETIC_CREDENTIAL' }), /withheld/)
   // Verify scanner runtime failure blocks save, forget and recordTurn BEFORE opening or touching any store.
@@ -121,7 +121,7 @@ test('a configured scanner that fails withholds recall, saves, journals and outb
   const spyService = new MemoryService({ scanner: f.scanner, captureTaskRecords: true, sqlite: runtimeSpyFactory, markdown: runtimeSpyFactory })
   f.services.push(spyService)
   await assert.rejects(spyService.save(project, { key: 'k', title: 'Title here', kind: 'fact', summary: 'A summary.', evidence: 'Evidence.', files: [] }, 's'), error => error.code === 'SCANNER_EXECUTION_FAILED')
-  await assert.rejects(spyService.forget(project, 'existing', 1), error => error.code === 'SCANNER_EXECUTION_FAILED')
+  await assert.rejects(spyService.forget(project, 'existing', 1, 'rt1.placeholder'), error => error.code === 'SCANNER_EXECUTION_FAILED')
   await assert.rejects(spyService.recordTurn(project, { prompt: 'hi', reply: 'ok', status: 'completed', tools: [], sessionId: 's', turn: 1, endSeq: 3, time: Date.now() }), error => error.code === 'SCANNER_EXECUTION_FAILED')
   assert.equal(runtimeStoreOpens, 0, 'runtime scanner failure must block save/forget/recordTurn before opening any store')
   assert.equal(storeSaveCalls, 0); assert.equal(storeForgetCalls, 0); assert.equal(storeJournalCalls, 0)
@@ -137,7 +137,7 @@ test('a configured scanner that fails withholds recall, saves, journals and outb
   assert.equal(withheld.status, 'withheld'); assert.equal(withheld.diagnostics.code, 'SCANNER_NOT_FOUND')
   assert.equal(missing.status, 'unavailable'); assert.equal(missing.error, 'SCANNER_NOT_FOUND')
   await assert.rejects(unavailable.save(project, { key: 'k', title: 'Title here', kind: 'fact', summary: 'A summary.', evidence: 'Evidence.', files: [] }, 's'), error => error.code === 'SCANNER_NOT_FOUND')
-  await assert.rejects(unavailable.forget(project, 'existing', 1), error => error.code === 'SCANNER_NOT_FOUND')
+  await assert.rejects(unavailable.forget(project, 'existing', 1, 'rt1.placeholder'), error => error.code === 'SCANNER_NOT_FOUND')
   await assert.rejects(unavailable.recordTurn(project, { prompt: 'hi', reply: 'ok', status: 'completed', tools: [], sessionId: 's', turn: 1, endSeq: 3, time: Date.now() }), error => error.code === 'SCANNER_NOT_FOUND')
   await assert.rejects(unavailable.sanitizeOutbound('outbound query text'), error => error.code === 'SCANNER_NOT_FOUND')
   assert.equal(startupStoreOpens, 0, 'startup scanner failure must perform zero store opens across search/save/forget/recordTurn')
@@ -169,6 +169,9 @@ test('a configured scanner that fails withholds recall, saves, journals and outb
     load: (...a) => realSqlite.load(...a),
     keysOf: (...a) => realSqlite.keysOf(...a),
     revisionOfKey: (...a) => realSqlite.revisionOfKey(...a),
+    inspectKey: (...a) => realSqlite.inspectKey(...a),
+    hasFtsRow: (...a) => realSqlite.hasFtsRow(...a),
+    prepareSave: (...a) => realSqlite.prepareSave(...a),
     save: (...a) => { if (failNow) postFailMutations++; return realSqlite.save(...a) },
     forget: (...a) => { if (failNow) postFailMutations++; return realSqlite.forget(...a) },
     close: () => realSqlite.close(),
@@ -182,7 +185,7 @@ test('a configured scanner that fails withholds recall, saves, journals and outb
   failNow = true
   await writeFile(toggleFlag, 'fail')
   await assert.rejects(postInitSvc.save(project, { key: 'post-fail', title: 'Post fail', kind: 'fact', summary: 'Must not write.', evidence: 'fail.', files: [] }, 's'), error => error.code === 'SCANNER_EXECUTION_FAILED')
-  await assert.rejects(postInitSvc.forget(project, 'healthy-first', seeded.revision), error => error.code === 'SCANNER_EXECUTION_FAILED')
+  await assert.rejects(postInitSvc.forget(project, 'healthy-first', seeded.revision, seeded.revision_token), error => error.code === 'SCANNER_EXECUTION_FAILED')
   assert.equal(postFailMutations, 0, 'post-init scanner failure must reach zero store mutation methods')
   const postFailSearch = await postInitSvc.search(project, 'healthy-second')
   assert.equal(postFailSearch.status, 'withheld')

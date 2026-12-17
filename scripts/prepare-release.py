@@ -13,7 +13,7 @@ import zipfile
 
 REQUIRED = {
     'package.json', 'lib/memory-team.js', 'lib/core/service.js', 'lib/core/engine.js', 'lib/core/git-layout.js',
-    'lib/core/tokens.js',
+    'lib/core/tokens.js', 'lib/core/ledger.js',
     'lib/stores/catalog.js', 'lib/stores/markdown-store.js', 'lib/stores/sqlite-store.js', 'lib/windows-acl.js',
     'rules/betterleaks.toml', 'scripts/inspect-windows-acl.mjs', 'scripts/migrate.mjs', 'locale/en.json', 'locale/zh.json',
     'cordis.patch.yml', 'icon.jpg', 'README.md', 'LICENSE', 'docs/migration.md', 'docs/compatibility.md',

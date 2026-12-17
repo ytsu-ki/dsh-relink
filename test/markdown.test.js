@@ -29,8 +29,9 @@ test('Markdown is canonical: the 0.5.x/0.6.x layout is kept and human edits chan
   await writeFile(saved.path, raw.replace(hanFact.summary, '\u5728 Obsidian \u4e2d\u4fee\u8ba2\u4e86\u9a8c\u6536\u5f39\u7a97\u6b65\u9aa4\u3002'))
   const edited = (await service.search(w.project, '\u9a8c\u6536\u5f39\u7a97')).records[0]
   assert.match(edited.summary, /Obsidian/); assert.notEqual(edited.revision, saved.revision)
-  await assert.rejects(service.save(w.project, { ...hanFact, expected_revision: saved.revision }, 's'), /changed/)
-  const replaced = await service.save(w.project, { ...hanFact, expected_revision: edited.revision }, 's')
+  await assert.rejects(service.save(w.project, { ...hanFact, expected_revision: saved.revision }, 's'), error => error.code === 'REVISION_TOKEN_REQUIRED')
+  await assert.rejects(service.save(w.project, { ...hanFact, expected_revision: saved.revision, expected_revision_token: saved.revision_token }, 's'), /changed/)
+  const replaced = await service.save(w.project, { ...hanFact, expected_revision: edited.revision, expected_revision_token: edited.revision_token }, 's')
   const history = await readdir(join(w.state, 'history'))
   assert.equal(history.length, 1, 'the replaced version is kept in history')
   assert.match(await readFile(join(w.state, 'history', history[0]), 'utf8'), /Obsidian/)

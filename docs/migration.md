@@ -1,12 +1,12 @@
-# Migration and rollback: 0.6.x (and 0.5.x) to dsh-relink 0.7.0-beta.1
+# Migration and rollback: 0.6.x (and 0.5.x) to dsh-relink 0.7.0-beta.2
 
 The plugin is displayed as **dsh-relink** in English and **鱼的记忆** in Chinese. The package name and plugin id remain `dsh-relink`.
 
-`0.7.0-beta.1` targets **DeepSeek Harness `0.3.0-rc.2`**, **Cordis `4.2.0`**, and **Node.js `^24.22.3 || >=26.13.1`**. It delivers `LocalEngine` only (no remote Hindsight backend, vector reranking, or UI panel).
+`0.7.0-beta.2` targets **DeepSeek Harness `0.3.0-rc.2`**, **Cordis `4.2.0`**, and **Node.js `^24.22.3 || >=26.13.1`**. It delivers `LocalEngine` only (no remote Hindsight backend, vector reranking, or UI panel).
 
-Canonical storage is unchanged from `0.5.x` and `0.6.x`: SQLite keeps schema `user_version` 1 and the exact `memory_fts` token format, and Markdown vaults keep their directory layout, YAML frontmatter and section headings without rewriting existing notes. Data upgraded and written by `0.7.0-beta.1` remains readable and writable if rolled back to `0.6.0-beta.2`.
+Canonical storage formats remain unchanged from `0.5.x` and `0.6.x`: SQLite keeps schema `user_version` 1 and the exact `memory_fts` token format, and Markdown vaults keep their directory layout, YAML frontmatter and section headings without rewriting existing notes. Data-format compatibility and rollback deletion visibility are distinct — see [Rollback](#rollback) before downgrading.
 
-## What changed in 0.7.0-beta.1
+## What changed in 0.7.0-beta.2 (over 0.6.x and 0.7.0-beta.1)
 
 ### Host, runtime and retired surfaces
 
@@ -28,7 +28,9 @@ Canonical storage is unchanged from `0.5.x` and `0.6.x`: SQLite keeps schema `us
 | `recallTaskRecords` | Up to 1 unverified task journal admitted into auto-recall | `false` by default (opt-in) | Automatic recall excludes unverified task history (including legacy 0.5.x/0.6.x `journal/*.md` files). Explicit `project_memory_search` still searches them. |
 | `optInOnly` / `optInPaths` | Not available | `false` / `[]` by default | When `optInOnly: true`, memory is inert outside the configured absolute paths. |
 | `engine` | Implicit local | `'local'` (`LocalEngine` only) | Any other value disables memory with `CONFIGURATION_ERROR`. |
-| Git worktrees & same-basename repos | Resolved via `.git` directory / file (linked worktrees stored records under their own `checkoutDir`) | Pure-filesystem Git layout probe (no `git` subprocess); linked worktrees share the main repo memory identity (`project`) while fingerprinting evidence files against their own `checkoutDir`; same-basename repos isolate by canonical path | Upgraded linked worktrees perform a zero-write read fallback to legacy `0.5.x`/`0.6.x` records stored under `checkoutDir` (across SQLite, Markdown and cross-backend `knowledgeProject` setups) so existing worktree memories remain immediately searchable (`ok`, not `no-match`). When `knowledgeProject` points to a legacy worktree path, writes remain on Markdown rather than switching to SQLite. Deletions write a persistent tombstone (`stateDir/legacy-worktree/<hash>.json`) **before** removing the record (write-ahead tombstone, retryable after `SIGKILL`) and searches fail closed if the tombstone file is unreadable or corrupt (`degraded: 'legacy-worktree-state-unreadable'`, never exposing legacy copies). Broken `.git` pointers fail closed (`PROJECT_SCOPE_UNAVAILABLE`). |
+| Git worktrees & same-basename repos | Resolved via `.git` directory / file (linked worktrees stored records under their own `checkoutDir`) | Pure-filesystem Git layout probe (no `git` subprocess); linked worktrees share the main repo memory identity (`project`) while fingerprinting evidence files against their own `checkoutDir`; same-basename repos isolate by canonical path | One canonical repository routes to one writable backend: setting `knowledgeProject` to a linked worktree resolves it to its canonical repo so both main and worktrees share the same Vault (unresolvable targets refuse writes with `ROUTING_UNRESOLVED` instead of degrading to SQLite). Writes run exact key probing across both configured backends' canonical slots and all Git-verified linked worktrees; unmasked duplicate copies trigger `KEY_CONFLICT` until resolved via explicit source selection (`conflict_resolution: "select_source"`). Private/corrupt/unreadable/symlink slots block writes (`SLOT_OCCUPIED`) without leaking private bodies or paths. |
+| Revision credentials & generations | Integer `expected_revision` only | Opaque `revision_token` + numeric `revision` | Explicit `project_memory_search` and successful `project_memory_save` return `revision_token` bound to store epoch, canonical project, key, physical source backend/slot, persistent generation and content digest. Updating, migrating or deleting requires **both** `expected_revision` and `expected_revision_token`; omitting the token fails with `REVISION_TOKEN_REQUIRED`. Only omitted or integer `0` (when confirmed free across all slots and pending ops) creates a new key; explicit `null`, negatives, floats or strings are rejected as `INVALID_ARGUMENT`. Automatic recall never emits write tokens and deduplicates by non-credential `version_id` so recreated records are never misreported as unchanged. |
+| Operation ledger & crash recovery | None (`0.6.x`); JSON tombstones only (`0.7.0-beta.1`) | Per-canonical-repo SQLite operation ledger (`<basicMemoryConfig>/ledger/<hash>.sqlite`) + preserved Beta 1 v1 tombstone read compatibility | Writes and deletes persist `PREPARED` intents before backend publish, acquire locks strictly in **ledger -> backend** order using SQLite `BEGIN IMMEDIATE` (no 30-second stale lock hijacking for transaction correctness), and reconcile interrupted writes/deletes using pre/post content + FTS/trash digests. Outcomes distinguish `COMMITTED`, `COMMITTED_PENDING` (written to storage; cleanup/index/ledger reconciliation pending), `NOT_APPLIED` and `OUTCOME_UNKNOWN`. Legacy-only deletes persist hidden status before removing the exact original slot, use deterministic trash slots (`<op_id>-<key>.md`) with verified cross-volume staging (`temp -> verify -> publish -> recheck -> unlink`), and resume with the original legacy token. Pending keys are withheld from recall with `status: "degraded"` (never healthy `no-match`) while unaffected keys work normally. |
 | Remote execution hosts (SSH) | Not explicitly separated | Fail-closed (`REMOTE_HOST_UNSUPPORTED`) | Never opens or mutates local files even if the remote path string matches a local directory. |
 | Journal filenames & dedupe | `<sessionHash>-<turn>.md` | `<sessionHash>-<turn>-<endSeq>.md` | Deduplicates against both `<hash>-<turn>-<endSeq>.md` and legacy 0.5.x/0.6.x `<hash>-<turn>.md` without colliding a legacy turn number against a new `endSeq`. |
 | Recall message source | `source.kind = 'dsh-memory-team'` | `source.kind = 'plugin:dsh-relink'`, `form: 'recall'` | Fresh no-match turns stay silent; supersession fires once after earlier hits. |
@@ -50,7 +52,9 @@ If upgrading directly from `0.5.x` (`dsh-memory-team`), note the package rename 
 | SQLite records | `database` (default `$DSH_PROFILE_DIR/data/dsh-memory-team.sqlite`) | schema `user_version` 1 | same schema, same `memory_fts` token format | none |
 | Markdown notes | `<knowledgeRoot>/projects/<name>-<hash>/facts/*.md`, `journal/*.md` | frontmatter `dsh_*` fields | same layout and fields; earlier Chinese/English headings still read; new journals add `dsh_turn`, `dsh_end_seq`, `dsh_checkout`, `dsh_host` | none; existing files never rewritten |
 | History and trash | `<basicMemoryConfig>/history`, `/trash` | write-once copies | same | none |
-| Derived index | `<basicMemoryConfig>/recall-index/` | 0.5.x `<hash>.json` Orama snapshot; 0.6.x `<hash>.sqlite` catalog | `<hash>.sqlite` catalog (skipped completely when `readOnly: true`) | optional cleanup via `scripts/migrate.mjs` |
+| Operation ledger | `<basicMemoryConfig>/ledger/<hash>.sqlite` | none | per-canonical-repo SQLite ledger (store epoch, generations, confirmed masks, pending ops; stores hashes/IDs only, no note text or secrets; **not** a derived cache and never deleted by `scripts/migrate.mjs`) | back up and restore together with DB/Vault |
+| Beta 1 v1 tombstones | `<basicMemoryConfig>/legacy-worktree/<hash>.json` | none (`0.7.0-beta.1` only) | read-only backward compatibility; never auto-cleaned or guessed | inspect before manual cleanup; never delete blindly |
+| Derived index | `<basicMemoryConfig>/recall-index/` | 0.5.x `<hash>.json` Orama snapshot; 0.6.x `<hash>.sqlite` catalog | `<hash>.sqlite` catalog (skipped completely when `readOnly: true`) | optional cleanup via `scripts/migrate.mjs` (never touches `ledger/` or `legacy-worktree/`) |
 | Write locks | `<basicMemoryConfig>/locks/` | 0.6.x short-lived lock files | same (never created when `readOnly: true`) | none |
 | Local settings | `~/.local/share/dsh-memory-team/settings.json` | read on first use (0.6.x) | same; invalid JSON or invalid paths report `CONFIGURATION_ERROR` without crashing the host | none |
 | Session projections | native session log | `dshMemoryTeamRecall` v1, `dshMemoryTeamEfficiency` v3 | `dshMemoryTeamRecall` v2; `dshMemoryTeamEfficiency` v3 (registered only when `enableWorkflowStatus: true`) | none; host refolds from session log |
@@ -86,15 +90,26 @@ If upgrading directly from `0.5.x` (`dsh-memory-team`), note the package rename 
 
 ## Rollback
 
-### Data-level compatibility (`0.7.0-beta.1` -> `0.6.0-beta.2`)
+### Data-format compatibility vs. deletion visibility (`0.7.0-beta.2` -> `0.6.0-beta.2`)
 
-- **SQLite**: No conversion needed. `0.7.0-beta.1` keeps `user_version = 1` and identical `memories` / `memory_fts` row formats; `0.6.0-beta.2` reads and updates rows written by `0.7.0-beta.1` in place.
-- **Markdown vault**: No conversion needed. Existing `0.6.x` notes are never rewritten on read, and `0.7.0-beta.1` notes/journals keep the same YAML frontmatter and section format. `0.6.0-beta.2` reads and updates them cleanly; extra `0.7` frontmatter keys (`dsh_turn`, `dsh_end_seq`, `dsh_checkout`, `dsh_host`) are tolerated.
-- **Derived catalogs**: Both `0.6.0-beta.2` and `0.7.0-beta.1` use `CATALOG_VERSION = 1` SQLite catalogs; you can optionally force a clean rebuild with:
+Data-format compatibility and deletion visibility must be verified separately:
 
-  ```sh
-  node scripts/migrate.mjs --remove-catalogs
-  ```
+- **SQLite format**: No schema conversion needed. `0.7.0-beta.2` keeps `user_version = 1` and identical `memories` / `memory_fts` row formats; `0.6.0-beta.2` reads and updates rows written by `0.7.0-beta.2` in place.
+- **Markdown format**: No conversion needed. Existing `0.6.x` notes are never rewritten on read, and `0.7.0-beta.2` notes/journals keep the same YAML frontmatter and section format (`dsh_turn`, `dsh_end_seq`, `dsh_checkout`, `dsh_host` are tolerated by `0.6.x`).
+- **Rollback visibility boundary (IMPORTANT)**: `0.6.x` **does not recognize `0.7` ledger masks or Beta 1 `legacy-worktree/*.json` tombstones**. Normal `0.7` migration preserves the original `0.6` worktree copy on disk for rollback safety, while only authorized, completed `delete_legacy` operations physically remove legacy-only sources from `0.6` active inputs. Pointing `0.6.x` directly at a store that still holds preserved migrated copies can make those old copies visible again in `0.6.x`; therefore **arbitrary in-place downgrade without resurfacing preserved copies is not promised**.
+- **Controlled rollback & return procedure**:
+  1. Stop all DSH / plugin writer processes.
+  2. Run `node scripts/migrate.mjs` (read-only) and verify `consistency.ready === true` (`ledgers.pending_operations === 0`, `ledgers.isolated_keys === 0`, `ledgers.corrupt === 0`, `legacy_tombstones.corrupt === 0`). Reconcile any pending operations on a copy before proceeding; if `stateDir` is missing or does not match the DB/Vault, **stop** instead of continuing as a blank project.
+  3. Back up and restore **all four components together**: SQLite database, Markdown Vault, `<basicMemoryConfig>/ledger/`, and any `<basicMemoryConfig>/legacy-worktree/` v1 tombstones.
+  4. If rolling back to `0.6.x` on a dedicated rollback copy and you must prevent specific already-deleted/migrated legacy copies from appearing in `0.6.x`, isolate and verify them explicitly on the rollback copy while leaving untouched legacy data intact. For Beta 1 v1 tombstones whose entries cannot distinguish deletion vs. migration vs. interruption, do not guess or auto-clean — confirm manually first.
+  5. After `0.6.x` has read/written, stop all `0.6.x` processes before returning to `0.7.0-beta.2`, then run a controlled store-epoch refresh so every pre-rollback client `revision_token` expires immediately:
+
+     ```sh
+     node scripts/migrate.mjs --refresh-epoch --project /absolute/path/to/repo --backend sqlite
+     ```
+
+     (Use `--backend markdown --vault /absolute/path/to/vault` for Markdown repos; pass `--database` and `--state-dir` when non-default.)
+- **Derived catalogs**: Both `0.6.0-beta.2` and `0.7.0-beta.2` use `CATALOG_VERSION = 1` SQLite catalogs; you can optionally force a clean rebuild with `node scripts/migrate.mjs --remove-catalogs` (this removes only `recall-index/*.sqlite` and never touches `ledger/` or `legacy-worktree/`).
 
 ### Host-level rollback note
 

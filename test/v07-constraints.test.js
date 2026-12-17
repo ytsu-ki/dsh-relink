@@ -385,14 +385,14 @@ test('real plugin write paths survive SIGKILL both before and after publish/comm
       if (mode === 'md-create') {
         await service.save(project, { key: extra, title: 'Real create ' + extra, kind: 'fact', summary: 'Created via real MemoryService.save for ' + extra, evidence: 'SIGKILL test.', files: [] }, 'crash-child')
       } else if (mode === 'md-update') {
-        const [key, rev, marker] = JSON.parse(extra)
-        await service.save(project, { key, title: 'Updated ' + key, kind: 'fact', summary: 'Updated via real MemoryService.save ' + marker, evidence: 'SIGKILL update test.', files: [], expected_revision: rev }, 'crash-child')
+        const [key, rev, token, marker] = JSON.parse(extra)
+        await service.save(project, { key, title: 'Updated ' + key, kind: 'fact', summary: 'Updated via real MemoryService.save ' + marker, evidence: 'SIGKILL update test.', files: [], expected_revision: rev, expected_revision_token: token }, 'crash-child')
       } else if (mode === 'md-journal') {
         const [sessionId, endSeq, marker] = JSON.parse(extra)
         await service.recordTurn(project, { prompt: 'Real journal ' + marker, reply: 'Complete real journal reply ' + marker, status: 'completed', tools: ['read'], sessionId, turn: 1, endSeq, time: Date.now() })
       } else if (mode === 'sql-save') {
-        const [key, rev, marker] = JSON.parse(extra)
-        await service.save(project, { key, title: 'Real sqlite ' + key, kind: 'fact', summary: 'Saved via real SqliteStore.save ' + marker, evidence: 'SIGKILL sqlite test.', files: [], expected_revision: rev }, 'crash-child')
+        const [key, rev, token, marker] = JSON.parse(extra)
+        await service.save(project, { key, title: 'Real sqlite ' + key, kind: 'fact', summary: 'Saved via real SqliteStore.save ' + marker, evidence: 'SIGKILL sqlite test.', files: [], expected_revision: rev, ...(token ? { expected_revision_token: token } : {}) }, 'crash-child')
       }
       await service.close()
     `
@@ -417,33 +417,50 @@ test('real plugin write paths survive SIGKILL both before and after publish/comm
   await spawnRealWriteAndKill(['md-create', 'before-publish', w.database, w.vault, w.state, w.project, 'real-create-pre'])
   await assert.rejects(stat(join(factsDir, 'real-create-pre.md')), { code: 'ENOENT' }, 'before-publish SIGKILL leaves no partial target .md')
   const mdSvc = memoryService(t, w, 'markdown', { captureTaskRecords: true })
-  assert.equal((await mdSvc.search(w.project, 'real-create-pre')).status, 'no-match', 'leftover .tmp is ignored by index')
-  // Dead lock from SIGKILL is automatically taken over by the next real save.
+  const preSearch = await mdSvc.search(w.project, 'real-create-pre')
+  assert.equal(preSearch.status, 'degraded', 'pending PREPARED op reports degraded instead of healthy no-match')
+  assert.deepEqual(preSearch.records, [])
+  // Next real save reconciles the unpublished PREPARED intent and creates cleanly.
   const createdAfterPre = await mdSvc.save(w.project, { ...fact, key: 'real-create-pre', title: 'Recovered pre create', summary: 'Created after before-publish SIGKILL.' }, 'parent')
   assert.equal(createdAfterPre.key, 'real-create-pre')
 
   await spawnRealWriteAndKill(['md-create', 'after-publish', w.database, w.vault, w.state, w.project, 'real-create-post'])
+  const postCreatePending = await mdSvc.search(w.project, 'real-create-post')
+  assert.equal(postCreatePending.status, 'degraded', 'unfinalized post-publish create waits for reconciliation before recall')
+  const postCreateOpId = postCreatePending.diagnostics.pending_operations.find(op => op.key === 'real-create-post').op_id
+  const finalizedCreate = await mdSvc.reconcileOperation(w.project, postCreateOpId)
+  assert.equal(finalizedCreate.outcome, 'COMMITTED')
   const foundPostCreate = await mdSvc.search(w.project, 'real-create-post')
-  assert.equal(foundPostCreate.status, 'ok', 'after-publish SIGKILL leaves complete readable target .md')
+  assert.equal(foundPostCreate.status, 'ok', 'reconciled after-publish SIGKILL exposes complete readable target .md')
   assert.match(foundPostCreate.records[0].summary, /Created via real MemoryService\.save/)
-  // Dead lock from after-publish SIGKILL is taken over cleanly on the next real update.
-  await mdSvc.save(w.project, { ...fact, key: 'real-create-post', title: 'Updated after post-publish kill', summary: 'Updated cleanly after dead lock takeover.', expected_revision: foundPostCreate.records[0].revision }, 'parent')
+  // Update succeeds cleanly with the reconciled revision_token.
+  await mdSvc.save(w.project, { ...fact, key: 'real-create-post', title: 'Updated after post-publish kill', summary: 'Updated cleanly after reconciliation.', expected_revision: foundPostCreate.records[0].revision, expected_revision_token: foundPostCreate.records[0].revision_token }, 'parent')
 
   // --- 2. Markdown real update: before-publish & after-publish SIGKILL ---
   const orig = await mdSvc.save(w.project, { ...fact, key: 'real-update', title: 'Update target', summary: 'ORIGINAL_INTACT_V1' }, 'parent')
   const origHash = await sha(orig.path)
-  await spawnRealWriteAndKill(['md-update', 'before-publish', w.database, w.vault, w.state, w.project, JSON.stringify(['real-update', orig.revision, 'SHOULD_NOT_LAND'])])
+  await spawnRealWriteAndKill(['md-update', 'before-publish', w.database, w.vault, w.state, w.project, JSON.stringify(['real-update', orig.revision, orig.revision_token, 'SHOULD_NOT_LAND'])])
   assert.equal(await sha(orig.path), origHash, 'before-publish SIGKILL keeps existing Markdown note byte-identical')
+  const preUpdatePending = await mdSvc.search(w.project, 'real-update')
+  assert.equal(preUpdatePending.status, 'degraded')
+  const preUpdateOpId = preUpdatePending.diagnostics.pending_operations.find(op => op.key === 'real-update').op_id
+  const revokedUpdate = await mdSvc.reconcileOperation(w.project, preUpdateOpId)
+  assert.equal(revokedUpdate.outcome, 'NOT_APPLIED')
   const afterPreUpdate = await mdSvc.search(w.project, 'real-update')
   assert.match(afterPreUpdate.records[0].summary, /ORIGINAL_INTACT_V1/)
 
-  await spawnRealWriteAndKill(['md-update', 'after-publish', w.database, w.vault, w.state, w.project, JSON.stringify(['real-update', orig.revision, 'LANDED_V2_AFTER_PUBLISH'])])
+  await spawnRealWriteAndKill(['md-update', 'after-publish', w.database, w.vault, w.state, w.project, JSON.stringify(['real-update', orig.revision, orig.revision_token, 'LANDED_V2_AFTER_PUBLISH'])])
+  const postUpdatePending = await mdSvc.search(w.project, 'real-update')
+  assert.equal(postUpdatePending.status, 'degraded')
+  const postUpdateOpId = postUpdatePending.diagnostics.pending_operations.find(op => op.key === 'real-update').op_id
+  const finalizedUpdate = await mdSvc.reconcileOperation(w.project, postUpdateOpId)
+  assert.equal(finalizedUpdate.outcome, 'COMMITTED')
   const afterPostUpdate = await mdSvc.search(w.project, 'real-update')
   assert.equal(afterPostUpdate.status, 'ok')
   assert.match(afterPostUpdate.records[0].summary, /LANDED_V2_AFTER_PUBLISH/)
   assert.notEqual(afterPostUpdate.records[0].revision, orig.revision)
-  // Next writer takes over the dead lock and updates V2 -> V3.
-  await mdSvc.save(w.project, { ...fact, key: 'real-update', title: 'Update V3', summary: 'CLEAN_V3_RECOVERY', expected_revision: afterPostUpdate.records[0].revision }, 'parent')
+  // Next writer updates V2 -> V3 with the new token.
+  await mdSvc.save(w.project, { ...fact, key: 'real-update', title: 'Update V3', summary: 'CLEAN_V3_RECOVERY', expected_revision: afterPostUpdate.records[0].revision, expected_revision_token: afterPostUpdate.records[0].revision_token }, 'parent')
 
   // --- 3. Markdown real journal: before-publish & after-publish SIGKILL ---
   const preJHash = createHash('sha256').update('real-j-pre').digest('hex').slice(0, 16)
@@ -463,19 +480,28 @@ test('real plugin write paths survive SIGKILL both before and after publish/comm
   await mdSvc.close()
 
   // --- 4. SQLite real save: before-commit & after-commit SIGKILL ---
-  const sqlSvc = memoryService(t, w, 'sqlite')
+  const sqlState = join(w.dir, 'sql-crash-state')
+  const sqlSvc = memoryService(t, { ...w, state: sqlState }, 'sqlite')
   await sqlSvc.save(w.project, { ...fact, key: 'sql-base', title: 'SQLite base', summary: 'SQL_BASE_INTACT' }, 'parent')
   await sqlSvc.close()
 
-  await spawnRealWriteAndKill(['sql-save', 'before-commit', w.database, w.vault, w.state, w.project, JSON.stringify(['sql-pre-commit', 0, 'UNCOMMITTED_MARKER'])])
-  const sqlAfterPre = memoryService(t, w, 'sqlite')
+  await spawnRealWriteAndKill(['sql-save', 'before-commit', w.database, w.vault, sqlState, w.project, JSON.stringify(['sql-pre-commit', 0, null, 'UNCOMMITTED_MARKER'])])
+  const sqlAfterPre = memoryService(t, { ...w, state: sqlState }, 'sqlite')
+  const sqlPrePending = await sqlAfterPre.search(w.project, 'sql-pre-commit')
+  assert.equal(sqlPrePending.status, 'degraded')
+  const sqlPreOpId = sqlPrePending.diagnostics.pending_operations.find(op => op.key === 'sql-pre-commit').op_id
+  assert.equal((await sqlAfterPre.reconcileOperation(w.project, sqlPreOpId)).outcome, 'NOT_APPLIED')
   assert.deepEqual((await sqlAfterPre.search(w.project, '')).records.map(r => r.key), ['sql-base'], 'before-commit SIGKILL rolls back uncommitted real SQLite save')
   await sqlAfterPre.close()
 
-  await spawnRealWriteAndKill(['sql-save', 'after-commit', w.database, w.vault, w.state, w.project, JSON.stringify(['sql-post-commit', 0, 'COMMITTED_MARKER'])])
-  const sqlAfterPost = memoryService(t, w, 'sqlite')
+  await spawnRealWriteAndKill(['sql-save', 'after-commit', w.database, w.vault, sqlState, w.project, JSON.stringify(['sql-post-commit', 0, null, 'COMMITTED_MARKER'])])
+  const sqlAfterPost = memoryService(t, { ...w, state: sqlState }, 'sqlite')
+  const sqlPostPending = await sqlAfterPost.search(w.project, 'COMMITTED_MARKER')
+  assert.equal(sqlPostPending.status, 'degraded')
+  const sqlPostOpId = sqlPostPending.diagnostics.pending_operations.find(op => op.key === 'sql-post-commit').op_id
+  assert.equal((await sqlAfterPost.reconcileOperation(w.project, sqlPostOpId)).outcome, 'COMMITTED')
   const postFound = await sqlAfterPost.search(w.project, 'COMMITTED_MARKER')
-  assert.equal(postFound.status, 'ok', 'after-commit SIGKILL keeps committed real SQLite save and FTS intact')
+  assert.equal(postFound.status, 'ok', 'reconciled after-commit SIGKILL keeps committed real SQLite save and FTS intact')
   assert.equal(postFound.records[0].key, 'sql-post-commit')
   await sqlAfterPost.save(w.project, { ...fact, key: 'sql-followup', title: 'SQLite followup', summary: 'Followup write succeeds after SQLite SIGKILL.' }, 'parent')
   assert.equal((await sqlAfterPost.search(w.project, '')).records.length, 3)
@@ -505,12 +531,14 @@ test('interleaved external atomic edits and plugin saves never corrupt notes or 
   let savedCount = 0, conflictCount = 0
   while (!extDone || savedCount + conflictCount < 5) {
     const found = await svc.search(w.project, 'race-obsidian')
-    const rev = found.records[0]?.revision ?? first.revision
+    const rec = found.records[0]
+    const rev = rec?.revision ?? first.revision
+    const tok = rec?.revision_token ?? first.revision_token
     try {
-      await svc.save(w.project, { ...fact, key: 'race-obsidian', summary: `Plugin save attempt ${savedCount + conflictCount + 1}.`, expected_revision: rev }, 'plugin-race')
+      await svc.save(w.project, { ...fact, key: 'race-obsidian', summary: `Plugin save attempt ${savedCount + conflictCount + 1}.`, expected_revision: rev, expected_revision_token: tok }, 'plugin-race')
       savedCount++
     } catch (error) {
-      assert(error.code === 'REVISION_CONFLICT' || error.code === 'NOTE_LOCKED', `unexpected race error: ${error.code || error.message}`)
+      assert(error.code === 'REVISION_CONFLICT' || error.code === 'NOTE_LOCKED' || error.code === 'STORE_BUSY', `unexpected race error: ${error.code || error.message}`)
       conflictCount++
     }
     if (savedCount + conflictCount >= 25) break

@@ -56,26 +56,35 @@ for (const backend of BACKENDS) {
     await writeFile(join(w.project, 'layout.js'), 'two')
     assert.deepEqual((await service.search(w.project, 'viewport-check')).records, [])
     assert.equal((await service.search(w.project, 'viewport-check', { includeStale: true })).records[0].stale, 'files-changed')
-    await service.save(w.project, { ...fact, files: [], expected_revision: saved.revision }, 's')
+    await assert.rejects(service.save(w.project, { ...fact, files: [], expected_revision: saved.revision }, 's'), error => error.code === 'REVISION_TOKEN_REQUIRED')
+    await service.save(w.project, { ...fact, files: [], expected_revision: saved.revision, expected_revision_token: saved.revision_token }, 's')
     await age(service, backend, w.project, fact.key, 31)
     assert.deepEqual((await service.search(w.project, 'viewport-check')).records, [])
     assert.equal((await service.search(w.project, 'viewport-check', { includeStale: true })).records[0].stale, 'expired')
     await assert.rejects(service.save(w.project, { ...fact, key: 'escape', files: ['../other/x'] }, 's'), /ENOENT|inside/)
   })
 
-  test(`${backend}: revisions reject stale and concurrent replacement; deletion needs the current revision`, async t => {
+  test(`${backend}: revisions reject stale and concurrent replacement; deletion needs current revision and token`, async t => {
     const w = await workspace(t), service = memoryService(t, w, backend)
     const first = await service.save(w.project, fact, 's')
+    assert(typeof first.revision_token === 'string' && first.revision_token.startsWith('rt1.'))
     await assert.rejects(service.save(w.project, fact, 's'), /changed/, 'creating an existing key needs its revision')
+    await assert.rejects(service.save(w.project, { ...fact, expected_revision: first.revision }, 's'), error => error.code === 'REVISION_TOKEN_REQUIRED')
     const outcomes = await Promise.allSettled(['first update', 'second update'].map(summary =>
-      service.save(w.project, { ...fact, summary: `${summary} for the 1440px viewport overlay.`, expected_revision: first.revision }, 's')))
+      service.save(w.project, { ...fact, summary: `${summary} for the 1440px viewport overlay.`, expected_revision: first.revision, expected_revision_token: first.revision_token }, 's')))
     assert.equal(outcomes.filter(o => o.status === 'fulfilled').length, 1)
     const current = outcomes.find(o => o.status === 'fulfilled').value
-    await assert.rejects(service.forget(w.project, fact.key, first.revision), /changed|revision/)
-    const removed = await service.forget(w.project, fact.key, current.revision)
+    await assert.rejects(service.forget(w.project, fact.key, first.revision), error => error.code === 'REVISION_TOKEN_REQUIRED')
+    await assert.rejects(service.forget(w.project, fact.key, first.revision, first.revision_token), /changed|revision|generation|content/)
+    const removed = await service.forget(w.project, fact.key, current.revision, current.revision_token)
     assert.equal(removed.forgotten, fact.key)
     if (backend === 'markdown') assert.match(await readFile(removed.recoverable_at, 'utf8'), /update for the 1440px/)
     assert.deepEqual((await service.search(w.project, '')).records, [])
+    // Recreating same key gets a fresh generation; old token from generation 1 cannot mutate or delete generation 2.
+    const recreated = await service.save(w.project, fact, 's2')
+    assert.notEqual(recreated.revision_token, first.revision_token)
+    await assert.rejects(service.save(w.project, { ...fact, summary: 'Old gen overwrite.', expected_revision: first.revision, expected_revision_token: first.revision_token }, 's2'), error => error.code === 'REVISION_CONFLICT')
+    await assert.rejects(service.forget(w.project, fact.key, first.revision, first.revision_token), error => error.code === 'REVISION_CONFLICT')
   })
 
   test(`${backend}: separate processes cannot both replace the same revision`, async t => {
@@ -88,13 +97,13 @@ for (const backend of BACKENDS) {
       const { SecretScanner } = await import(${JSON.stringify(lib + 'core/secrets.js')})
       const { SqliteStore } = await import(${JSON.stringify(lib + 'stores/sqlite-store.js')})
       const { MarkdownStore } = await import(${JSON.stringify(lib + 'stores/markdown-store.js')})
-      const [backend, database, vault, state, project, revision, label] = process.argv.slice(1)
+      const [backend, database, vault, state, project, revision, token, label] = process.argv.slice(1)
       const scanner = new SecretScanner()
-      const service = new MemoryService({ scanner, sqlite: () => new SqliteStore(database), markdown: backend === 'markdown' ? () => new MarkdownStore({ root: vault, stateDir: state, scanner }) : null })
-      try { await service.save(project, { ...${JSON.stringify(fact)}, summary: label + ' process update', expected_revision: Number(revision) }, label); console.log('SAVED') }
-      catch (error) { console.log('REJECTED ' + error.message) }
+      const service = new MemoryService({ scanner, stateDir: state, sqlite: () => new SqliteStore(database), markdown: backend === 'markdown' ? () => new MarkdownStore({ root: vault, stateDir: state, scanner }) : null })
+      try { await service.save(project, { ...${JSON.stringify(fact)}, summary: label + ' process update', expected_revision: Number(revision), expected_revision_token: token }, label); console.log('SAVED') }
+      catch (error) { console.log('REJECTED ' + error.code + ' ' + error.message) }
       finally { await service.close() }`
-    const run = label => promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child, backend, w.database, w.vault, w.state, w.project, String(saved.revision), label], { cwd: fileURLToPath(new URL('..', import.meta.url)) })
+    const run = label => promisify(execFile)(process.execPath, ['--input-type=module', '--eval', child, backend, w.database, w.vault, w.state, w.project, String(saved.revision), saved.revision_token, label], { cwd: fileURLToPath(new URL('..', import.meta.url)) })
     const results = await Promise.all(['alpha', 'beta', 'gamma'].map(run))
     const outcomes = results.map(r => r.stdout.trim())
     assert.equal(outcomes.filter(o => o === 'SAVED').length, 1, outcomes.join(' | '))
