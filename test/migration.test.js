@@ -128,11 +128,12 @@ test('upgrade, concurrent external edit, interrupt recovery and downgrade preser
   )
   assert.equal(await sha(legacyNote), editedHash, 'rejected concurrent save preserves external edit byte-for-byte')
 
-  // Aborted save leaves no partial note; next read sees intact external edit.
+  // Aborted save leaves no partial note; next read sees intact external edit (and any unmasked canonical SQLite copy).
   const aborted = AbortSignal.abort(new Error('interrupted'))
   await assert.rejects(rwMd.save(w.project, { ...fact, key: 'interrupted-save' }, 's', aborted), /interrupted/)
   const afterAbort = await rwMd.search(w.project, '')
-  assert.deepEqual(afterAbort.records.map(r => r.key), ['legacy-note'])
+  assert.deepEqual(afterAbort.records.map(r => r.key).sort(), ['legacy-cache', 'legacy-note'])
+  assert.match(afterAbort.records.find(r => r.key === 'legacy-note').summary, /External editor walrus update/)
   await rwMd.close()
 })
 

@@ -1,7 +1,7 @@
 // Inspect memory data before an upgrade or rollback, and optionally remove derived index files.
 // Canonical data (SQLite records, Markdown notes, history, trash) and coordination state
-// (operation ledgers in stateDir/ledger and Beta 1 v1 tombstones in stateDir/legacy-worktree)
-// are NEVER deleted by cleanup flags.
+// (operation ledgers in stateDir/ledger, ledger anchors in stateDir/ledger-anchors and
+// Beta 1 v1 tombstones in stateDir/legacy-worktree) are NEVER deleted by cleanup flags.
 //
 //   node scripts/migrate.mjs [--state-dir DIR] [--database FILE] [--vault DIR]
 //   node scripts/migrate.mjs --remove-legacy-snapshots   # delete 0.5.x Orama JSON snapshots
@@ -82,7 +82,7 @@ const report = {
   state_dir_exists: false,
   database: null,
   vault: null,
-  ledgers: { protected_from_cleanup: true, total: 0, healthy: 0, corrupt: 0, pending_operations: 0, isolated_keys: 0, entries: [] },
+  ledgers: { protected_from_cleanup: true, total: 0, healthy: 0, corrupt: 0, missing_for_anchors: 0, pending_operations: 0, isolated_keys: 0, entries: [] },
   legacy_tombstones: { protected_from_cleanup: true, total: 0, healthy: 0, corrupt: 0, files: [] },
   consistency: { ready: true, blockers: [] },
   derived: { legacy_snapshots: [], catalogs: [] },
@@ -130,8 +130,10 @@ if (vault) {
 
 // Read-only inspection of per-repo operation ledgers (never deleted by cleanup flags).
 const ledgerDir = join(stateDir, 'ledger')
+const seenLedgerHashes = new Set()
 for (const name of (await readdir(ledgerDir).catch(() => [])).sort()) {
   if (!/^[0-9a-f]{32}\.sqlite$/.test(name)) continue
+  seenLedgerHashes.add(name.slice(0, 32))
   const full = join(ledgerDir, name)
   const summary = inspectLedgerFileSummary(full)
   report.ledgers.total++
@@ -153,6 +155,19 @@ for (const name of (await readdir(ledgerDir).catch(() => [])).sort()) {
       report.consistency.ready = false
       report.consistency.blockers.push(`isolated_keys:${name}:${summary.isolated_keys.length}`)
     }
+  }
+}
+
+// Read-only inspection of ledger anchors (detect missing ledger files when stateDir was partially wiped).
+const anchorDir = join(stateDir, 'ledger-anchors')
+for (const name of (await readdir(anchorDir).catch(() => [])).sort()) {
+  if (!/^[0-9a-f]{32}\.json$/.test(name)) continue
+  const hash = name.slice(0, 32)
+  if (!seenLedgerHashes.has(hash)) {
+    report.ledgers.missing_for_anchors++
+    report.ledgers.entries.push({ file: `${hash}.sqlite`, ok: false, code: 'LEDGER_MISSING' })
+    report.consistency.ready = false
+    report.consistency.blockers.push(`ledger_missing:${hash}.sqlite`)
   }
 }
 

@@ -7,7 +7,7 @@
 // direct on-disk SQLite/FTS or Markdown/trash/ledger facts together.
 // Any failed check forces exit code 1.
 //
-//   node test/host/desktop-acceptance.mjs --package /abs/dsh-relink-0.7.0-beta.2.tgz
+//   node test/host/desktop-acceptance.mjs --package /abs/dsh-relink-0.7.0-beta.3.tgz
 //     [--label v07] [--app "/Applications/DeepSeek Harness.app"] [--reps 5]
 //     [--backend sqlite|markdown] [--out /abs/receipt.json] [--no-plugin] [--keep]
 import { parseArgs } from 'node:util'

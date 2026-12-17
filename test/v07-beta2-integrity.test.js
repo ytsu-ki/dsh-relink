@@ -14,6 +14,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as plugin from '../lib/memory-team.js'
 import { MemoryService } from '../lib/core/service.js'
+import { decodeRevisionToken } from '../lib/core/tokens.js'
 import { SecretScanner } from '../lib/core/secrets.js'
 import { projectScope } from '../lib/core/scope.js'
 import { terms } from '../lib/core/text.js'
@@ -1005,4 +1006,314 @@ for (const backend of BACKENDS) {
     await v07Return.close()
   })
 }
+
+// =========================================================================
+// 8. REMEDIATION REGRESSIONS (F1-F5a from independent beta.2 audit)
+// =========================================================================
+
+for (const backend of BACKENDS) {
+  test(`matrix 8 (${backend}): select_source over existing primary (F1), cross-session op_id resume (F2), pre-epoch missing-ledger guard (F3), malformed-token zero-write (F5a)`, async t => {
+    const w = await workspace(t)
+    const { mainRepo, worktrees: { wt1 } } = await createGitRepoWithWorktrees(w.dir, 'f123', ['wt1'])
+    const mainScope = await projectScope(mainRepo)
+    const wt1Scope = await projectScope(wt1)
+
+    // --- F5a: Malformed expected_revision_token rejects BEFORE creating/opening missing SQLite DB ---
+    if (backend === 'sqlite') {
+      const freshDb = join(w.dir, 'f5a-never-created.sqlite')
+      const freshState = join(w.dir, 'f5a-state')
+      const svc0 = new MemoryService({
+        scanner: new SecretScanner(),
+        stateDir: freshState,
+        sqlite: () => new SqliteStore(freshDb),
+        sqliteReadOnly: () => new SqliteStore(freshDb, { readOnly: true }),
+      })
+      cleanup(t, () => svc0.close())
+      await assert.rejects(
+        svc0.save(mainScope, { ...fact, key: 'bad-tok', expected_revision: 1, expected_revision_token: 'rt1.not_valid_base64!!!' }, 's'),
+        error => error.code === 'REVISION_CONFLICT',
+      )
+      await assert.rejects(
+        svc0.forget(mainScope, 'bad-tok', 1, 'rt1.not_valid_base64!!!'),
+        error => error.code === 'REVISION_CONFLICT',
+      )
+      await assert.rejects(stat(freshDb), { code: 'ENOENT' }, 'malformed token must not create SQLite file')
+      await assert.rejects(stat(freshState), { code: 'ENOENT' }, 'malformed token must not create stateDir')
+    }
+
+    // --- F1: select_source choosing legacy worktree copy when canonical primary ALREADY exists ---
+    if (backend === 'sqlite') {
+      seedSqliteRow(w.database, wt1, 'f1-conflict', { summary: 'WT1_LEGACY_WINNER', revision: 1 })
+    } else {
+      await seedMarkdownNote(w.vault, wt1, 'f1-conflict', { summary: 'WT1_LEGACY_WINNER' })
+    }
+    const svcProbe = memoryService(t, w, backend)
+    const legFound = (await svcProbe.search(wt1Scope, 'WT1_LEGACY_WINNER')).records[0]
+    assert(legFound?.revision_token, 'must read legacy token before primary exists')
+    await svcProbe.close()
+
+    // Now seed canonical primary for the same key (creating dual-copy conflict with existing primary).
+    if (backend === 'sqlite') {
+      seedSqliteRow(w.database, mainRepo, 'f1-conflict', { summary: 'MAIN_PRIMARY_LOSER', revision: 1 })
+    } else {
+      await seedMarkdownNote(w.vault, mainRepo, 'f1-conflict', { summary: 'MAIN_PRIMARY_LOSER' })
+    }
+
+    const svcF1 = memoryService(t, w, backend)
+    // Without select_source, must reject with KEY_CONFLICT.
+    await assert.rejects(
+      svcF1.save(wt1Scope, {
+        key: 'f1-conflict', title: 'Blocked', kind: 'fact', summary: 'NO_SEL', evidence: 'e.', files: [],
+        expected_revision: legFound.revision, expected_revision_token: legFound.revision_token,
+      }, 's-f1'),
+      error => error.code === 'KEY_CONFLICT',
+    )
+    // With select_source choosing the legacy worktree copy over existing primary, must SUCCEED!
+    const resolved = await svcF1.save(wt1Scope, {
+      key: 'f1-conflict', title: 'Resolved from wt1', kind: 'fact',
+      summary: 'F1_LEGACY_WON_OVER_PRIMARY', evidence: 'Explicit selection.', files: [],
+      expected_revision: legFound.revision,
+      expected_revision_token: legFound.revision_token,
+      conflict_resolution: 'select_source',
+    }, 's-f1')
+    assert.equal(resolved.outcome, 'COMMITTED')
+    const lsF1 = await svcF1.ledgerStatus(mainScope)
+    assert.deepEqual(lsF1.isolated_keys, [], 'select_source over existing primary must not isolate key')
+    const afterF1 = await svcF1.search(mainScope, 'F1_LEGACY_WON_OVER_PRIMARY')
+    assert.equal(afterF1.status, 'ok')
+    assert.equal(afterF1.records[0].key, 'f1-conflict')
+    // Follow-up update with the returned token works normally!
+    const followF1 = await svcF1.save(mainScope, {
+      key: 'f1-conflict', title: 'Follow-up after F1', kind: 'fact',
+      summary: 'F1_FOLLOWUP_OK', evidence: 'Next rev.', files: [],
+      expected_revision: resolved.revision,
+      expected_revision_token: resolved.revision_token,
+    }, 's-f1-next')
+    assert.equal(followF1.outcome, 'COMMITTED')
+    await svcF1.close()
+
+    // --- F2: Cross-session operation_id resume (Session A prepares -> crash -> Session B resumes & replays + double-crash reconcile) ---
+    const svcF2A = new MemoryService({
+      scanner: new SecretScanner(),
+      stateDir: w.state,
+      sqlite: () => new SqliteStore(w.database),
+      sqliteReadOnly: () => new SqliteStore(w.database, { readOnly: true }),
+      markdown: backend === 'markdown' ? () => new MarkdownStore({ root: w.vault, stateDir: w.state, scanner: new SecretScanner() }) : null,
+      onLedgerPhase: async phase => { if (phase === 'after-prepare-before-publish') throw new Error('CRASH_A_PREP') },
+    })
+    cleanup(t, () => svcF2A.close())
+    const opArgs1 = {
+      key: 'f2-cross-sess', title: 'Cross session save', kind: 'fact',
+      summary: 'F2_CROSS_SESSION_BODY', evidence: 'Prepared in A.', files: [],
+      operation_id: 'op-f2-replay-01',
+    }
+    await assert.rejects(svcF2A.save(mainScope, opArgs1, 'session-A'), /CRASH_A_PREP/)
+    await svcF2A.close()
+
+    // Session B resumes the same operation_id with a DIFFERENT sessionId.
+    const svcF2B = memoryService(t, w, backend)
+    const resumed = await svcF2B.save(mainScope, opArgs1, 'session-B')
+    assert.equal(resumed.outcome, 'COMMITTED')
+    const replayed = await svcF2B.save(mainScope, opArgs1, 'session-B')
+    assert.equal(replayed.idempotent_replay, true)
+    assert.equal(replayed.revision_token, resumed.revision_token, 'idempotent replay token must match resumed token byte-for-byte')
+    // Follow-up update using the replayed token MUST succeed!
+    const nextAfterReplay = await svcF2B.save(mainScope, {
+      key: 'f2-cross-sess', title: 'After replay', kind: 'fact',
+      summary: 'F2_AFTER_REPLAY_OK', evidence: 'Token valid.', files: [],
+      expected_revision: replayed.revision,
+      expected_revision_token: replayed.revision_token,
+    }, 'session-C')
+    assert.equal(nextAfterReplay.outcome, 'COMMITTED')
+    await svcF2B.close()
+
+    // F2b: Double-crash across sessions (Session A crashes after prepare, Session B faults after publish before finalize, Session C reconciles).
+    const opArgs2 = {
+      key: 'f2-double-crash', title: 'Double crash save', kind: 'fact',
+      summary: 'F2_DOUBLE_CRASH_BODY', evidence: 'Prepared in A, published in B.', files: [],
+      operation_id: 'op-f2-double-02',
+    }
+    const svcF2DA = new MemoryService({
+      scanner: new SecretScanner(),
+      stateDir: w.state,
+      sqlite: () => new SqliteStore(w.database),
+      sqliteReadOnly: () => new SqliteStore(w.database, { readOnly: true }),
+      markdown: backend === 'markdown' ? () => new MarkdownStore({ root: w.vault, stateDir: w.state, scanner: new SecretScanner() }) : null,
+      onLedgerPhase: async phase => { if (phase === 'after-prepare-before-publish') throw new Error('CRASH_DA') },
+    })
+    cleanup(t, () => svcF2DA.close())
+    await assert.rejects(svcF2DA.save(mainScope, opArgs2, 'session-A'), /CRASH_DA/)
+    await svcF2DA.close()
+
+    const svcF2DB = new MemoryService({
+      scanner: new SecretScanner(),
+      stateDir: w.state,
+      sqlite: () => new SqliteStore(w.database),
+      sqliteReadOnly: () => new SqliteStore(w.database, { readOnly: true }),
+      markdown: backend === 'markdown' ? () => new MarkdownStore({ root: w.vault, stateDir: w.state, scanner: new SecretScanner() }) : null,
+      onLedgerPhase: async phase => { if (phase === 'after-publish-before-finalize') throw new Error('CRASH_DB') },
+    })
+    cleanup(t, () => svcF2DB.close())
+    const pendingRes = await svcF2DB.save(mainScope, opArgs2, 'session-B')
+    assert.equal(pendingRes.outcome, 'COMMITTED_PENDING')
+    await svcF2DB.close()
+
+    const svcF2DC = memoryService(t, w, backend)
+    const recDouble = await svcF2DC.reconcileOperation(mainScope, 'op-f2-double-02')
+    assert.equal(recDouble.outcome, 'COMMITTED')
+    assert.deepEqual((await svcF2DC.ledgerStatus(mainScope)).isolated_keys, [])
+    const afterDouble = await svcF2DC.save(mainScope, {
+      key: 'f2-double-crash', title: 'Post double reconcile', kind: 'fact',
+      summary: 'F2_POST_DOUBLE_OK', evidence: 'Reconciled cleanly.', files: [],
+      expected_revision: recDouble.revision,
+      expected_revision_token: recDouble.revision_token,
+    }, 'session-D')
+    assert.equal(afterDouble.outcome, 'COMMITTED')
+    await svcF2DC.close()
+
+    // --- F3: First-operation (storeEpoch='pre') legacy-only delete interrupted -> deleting ledger file refuses retry! ---
+    const w3 = await workspace(t)
+    const { mainRepo: m3, worktrees: { wt1: w3Wt1 } } = await createGitRepoWithWorktrees(w3.dir, 'f3repo', ['wt1'])
+    const m3Scope = await projectScope(m3)
+    const w3Wt1Scope = await projectScope(w3Wt1)
+    let w3MdPath = null
+    if (backend === 'sqlite') {
+      seedSqliteRow(w3.database, w3Wt1, 'f3-leg-pre', { summary: 'F3_PRE_EPOCH_LEGACY_DATA', revision: 1 })
+    } else {
+      w3MdPath = await seedMarkdownNote(w3.vault, w3Wt1, 'f3-leg-pre', { summary: 'F3_PRE_EPOCH_LEGACY_DATA' })
+    }
+
+    const svcF3Read = memoryService(t, w3, backend)
+    const preRec = (await svcF3Read.search(w3Wt1Scope, 'F3_PRE_EPOCH_LEGACY_DATA')).records[0]
+    assert(preRec?.revision_token)
+    assert.equal(decodeRevisionToken(preRec.revision_token).storeEpoch, 'pre')
+    await svcF3Read.close()
+
+    const svcF3Crash = new MemoryService({
+      scanner: new SecretScanner(),
+      stateDir: w3.state,
+      sqlite: () => new SqliteStore(w3.database),
+      sqliteReadOnly: () => new SqliteStore(w3.database, { readOnly: true }),
+      markdown: backend === 'markdown' ? () => new MarkdownStore({ root: w3.vault, stateDir: w3.state, scanner: new SecretScanner() }) : null,
+      onDeletePhase: async phase => { if (phase === 'after-hide-before-remove') throw new Error('CRASH_F3_HIDE') },
+    })
+    cleanup(t, () => svcF3Crash.close())
+    await assert.rejects(
+      svcF3Crash.forget(w3Wt1Scope, {
+        key: 'f3-leg-pre',
+        expected_revision: preRec.revision,
+        expected_revision_token: preRec.revision_token,
+        operation_id: 'del-f3-pre-01',
+      }),
+      /CRASH_F3_HIDE/,
+    )
+    const lostLedgerPath = svcF3Crash.ledgerPath(m3)
+    await svcF3Crash.close()
+
+    // Delete ONLY the ledger sqlite file (simulating lost ledger while stateDir/ledger-anchors exists).
+    await rm(lostLedgerPath, { force: true })
+
+    const svcF3Retry = memoryService(t, w3, backend)
+    await assert.rejects(
+      svcF3Retry.forget(w3Wt1Scope, {
+        key: 'f3-leg-pre',
+        expected_revision: preRec.revision,
+        expected_revision_token: preRec.revision_token,
+        operation_id: 'del-f3-pre-01',
+      }),
+      error => error.code === 'LEDGER_MISSING',
+    )
+    assert.equal((await svcF3Retry.ledgerStatus(m3Scope)).code, 'LEDGER_MISSING')
+    const searchLost = await svcF3Retry.search(w3Wt1Scope, 'F3_PRE_EPOCH_LEGACY_DATA')
+    assert.equal(searchLost.status, 'unavailable')
+    assert.equal(searchLost.diagnostics.code, 'LEDGER_MISSING')
+    await svcF3Retry.close()
+
+    // Verify legacy record is 100% preserved on disk!
+    if (backend === 'sqlite') {
+      const db = new DatabaseSync(w3.database, { readOnly: true })
+      try {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM memories WHERE project=? AND key=?').get(w3Wt1, 'f3-leg-pre').n, 1)
+      } finally { db.close() }
+    } else {
+      assert(await stat(w3MdPath), 'legacy Markdown file must remain intact when ledger is missing')
+    }
+
+    // Verify scripts/migrate.mjs detects the missing ledger via ledger-anchors!
+    const migrateScript = fileURLToPath(new URL('../scripts/migrate.mjs', import.meta.url))
+    const migOut = JSON.parse((await execFileAsync(process.execPath, [
+      migrateScript, '--state-dir', w3.state, '--database', w3.database, '--vault', w3.vault,
+    ])).stdout)
+    assert.equal(migOut.consistency.ready, false)
+    assert.equal(migOut.ledgers.missing_for_anchors, 1)
+    assert(migOut.consistency.blockers.some(b => b.startsWith('ledger_missing:')))
+  })
+}
+
+test('matrix 8b (dual-backend): SQLite-canonical-only record discoverable & migratable in Markdown main checkout (F4) and select_source choosing SQLite over existing Markdown (F1)', async t => {
+  const w = await workspace(t)
+  const { mainRepo } = await createGitRepoWithWorktrees(w.dir, 'f4dual', ['wt1'])
+  const mainScope = await projectScope(mainRepo)
+
+  // 1. Seed SQLite-only canonical record and switch repo to Markdown primary.
+  seedSqliteRow(w.database, mainRepo, 'sql-only-k', { summary: 'SQLITE_CANONICAL_ONLY_BODY', revision: 1 })
+  seedSqliteRow(w.database, mainRepo, 'sql-del-k', { summary: 'SQLITE_CANONICAL_DEL_BODY', revision: 1 })
+  const svc = memoryService(t, w, 'markdown')
+
+  // F4: main-checkout search MUST discover sql-only-k and return a valid revision_token!
+  const foundByQuery = await svc.search(mainScope, 'SQLITE_CANONICAL_ONLY_BODY')
+  assert.equal(foundByQuery.status, 'ok')
+  assert.equal(foundByQuery.records[0].key, 'sql-only-k')
+  assert(foundByQuery.records[0].revision_token.startsWith('rt1.'))
+
+  const foundEmpty = await svc.search(mainScope, '')
+  assert(foundEmpty.records.some(r => r.key === 'sql-only-k'))
+
+  // Blind rev-0 save still refuses with REVISION_CONFLICT.
+  await assert.rejects(
+    svc.save(mainScope, { ...fact, key: 'sql-only-k', expected_revision: 0 }, 's-f4'),
+    error => error.code === 'REVISION_CONFLICT',
+  )
+
+  // Tokenized migration into Markdown succeeds and masks SQLite canonical copy!
+  const migrated = await svc.save(mainScope, {
+    key: 'sql-only-k', title: 'Migrated from SQLite', kind: 'fact',
+    summary: 'MD_MIGRATED_FROM_SQLITE', evidence: 'Cross-backend migration.', files: [],
+    expected_revision: foundByQuery.records[0].revision,
+    expected_revision_token: foundByQuery.records[0].revision_token,
+  }, 's-f4')
+  assert.equal(migrated.outcome, 'COMMITTED')
+  const afterMig = await svc.search(mainScope, 'MD_MIGRATED_FROM_SQLITE')
+  assert.equal(afterMig.status, 'ok')
+  assert.equal(afterMig.records[0].key, 'sql-only-k')
+
+  // Tokenized legacy delete of sql-del-k physically removes it from SQLite!
+  const delRec = (await svc.search(mainScope, 'SQLITE_CANONICAL_DEL_BODY')).records[0]
+  const delRes = await svc.forget(mainScope, 'sql-del-k', delRec.revision, delRec.revision_token)
+  assert.equal(delRes.outcome, 'COMMITTED')
+  const dbCheck = new DatabaseSync(w.database, { readOnly: true })
+  try {
+    assert.equal(dbCheck.prepare('SELECT count(*) AS n FROM memories WHERE project=? AND key=?').get(mainRepo, 'sql-del-k').n, 0)
+  } finally { dbCheck.close() }
+
+  // 2. F1 dual-backend: SQLite canonical + Markdown primary both exist -> select_source choosing SQLite succeeds!
+  seedSqliteRow(w.database, mainRepo, 'dual-select-sql', { summary: 'SQLITE_DUAL_SOURCE_BODY', revision: 1 })
+  const sqlDual = (await svc.search(mainScope, 'SQLITE_DUAL_SOURCE_BODY')).records[0]
+  assert(sqlDual?.revision_token)
+  await seedMarkdownNote(w.vault, mainRepo, 'dual-select-sql', { summary: 'MD_DUAL_EXISTING_PRIMARY' })
+
+  const dualResolved = await svc.save(mainScope, {
+    key: 'dual-select-sql', title: 'Dual resolved via SQLite', kind: 'fact',
+    summary: 'DUAL_SQLITE_SELECTED_OVER_MD', evidence: 'Dual select_source.', files: [],
+    expected_revision: sqlDual.revision,
+    expected_revision_token: sqlDual.revision_token,
+    conflict_resolution: 'select_source',
+  }, 's-f4-dual')
+  assert.equal(dualResolved.outcome, 'COMMITTED')
+  assert.deepEqual((await svc.ledgerStatus(mainScope)).isolated_keys, [])
+  const afterDual = await svc.search(mainScope, 'DUAL_SQLITE_SELECTED_OVER_MD')
+  assert.equal(afterDual.status, 'ok')
+  assert.equal(afterDual.records[0].key, 'dual-select-sql')
+  await svc.close()
+})
 
