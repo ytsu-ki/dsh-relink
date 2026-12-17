@@ -1,18 +1,18 @@
 # Windows acceptance
 
-This document covers **0.7.0-beta.1** (`LocalEngine`, DeepSeek Harness `0.3.0-rc.2`, Node `^24.22.3 || >=26.13.1`). `0.6.0` removed file watchers entirely so Markdown is reconciled on demand without holding vault handles between reads, and `0.7.0-beta.1` adds storage-layer read-only zero-write enforcement and worktree-aware scoping. That removes watcher failure classes but does **not** by itself prove Windows desktop behaviour, which has **not been verified** for `0.7.0-beta.1`.
+This document covers **0.7.0-beta.2** (`LocalEngine`, DeepSeek Harness `0.3.0-rc.2`, Node `^24.22.3 || >=26.13.1`). `0.6.0` removed file watchers entirely so Markdown is reconciled on demand without holding vault handles between reads, `0.7.0-beta.1` added storage-layer read-only zero-write enforcement and worktree-aware scoping, and `0.7.0-beta.2` adds opaque `revision_token` credentials and a per-repository SQLite operation ledger for crash recovery. That removes watcher failure classes but does **not** by itself prove Windows desktop behaviour, which has **not been verified** for `0.7.0-beta.2`.
 
 ## Before installation
 
 Keep the primary profile unchanged. If the test profile still has `dsh-memory-team` (`0.5.x`) installed, remove it before installing `dsh-relink`. Create a separate test profile with DSH's supported flow and back up its configuration, sessions and memory. Do not delete a home-directory `.git` or clear global npm/Git proxies; distinguish network or proxy failures from plugin loading errors.
 
 ```powershell
-dsh plugin --profile windows-memory-test add 'C:\Downloads\dsh-relink-0.7.0-beta.1.tgz'
+dsh plugin --profile windows-memory-test add 'C:\Downloads\dsh-relink-0.7.0-beta.2.tgz'
 ```
 
 Developers run `pnpm install --frozen-lockfile --ignore-scripts`, `pnpm check` and `pnpm test` with Node.js `^24.22.3 || >=26.13.1`. CI is configured for Windows with Node `24` and `24.22.3`; configuration alone is not evidence that a commit passed.
 
-## What matters for Windows in 0.7.0-beta.1
+## What matters for Windows in 0.7.0-beta.2
 
 - No Chokidar, `fs.watch`, parent watcher, retry timer or 60-second reconciliation timer. Directory renames and replacements cannot be blocked by plugin watch handles.
 - Activation opens no file. The SQLite database and derived catalog are opened on first memory use and closed on unload. While open they block renaming any folder that contains them on Windows; keep the database and state directory (`basicMemoryConfig`) outside the vault and outside any folder that may be moved while Harness runs (the defaults under the profile directory already are).
@@ -27,7 +27,7 @@ Developers run `pnpm install --frozen-lockfile --ignore-scripts`, `pnpm check` a
 
 | Scenario | Acceptance criteria |
 | --- | --- |
-| Cold start | Exit and reopen the desktop app (`0.3.0-rc.2`) with the test profile. `project_memory_status` shows `plugin_version: "0.7.0-beta.1"`, `engine: "local"`, `loaded_at`, host PID, Node and Electron versions; the 4 default tools (`project_memory_*`) exist and retired tools (`team_start`, `team_wait`, `workflow_status` by default) are absent. Repeat a complete exit and start and confirm saved memory is still found, with no new startup error. |
+| Cold start | Exit and reopen the desktop app (`0.3.0-rc.2`) with the test profile. `project_memory_status` shows `plugin_version: "0.7.0-beta.2"`, `engine: "local"`, `loaded_at`, host PID, Node and Electron versions; the 4 default tools (`project_memory_*`) exist and retired tools (`team_start`, `team_wait`, `workflow_status` by default) are absent. Repeat a complete exit and start and confirm saved memory is still found, with no new startup error. |
 | Project, worktree & same-basename isolation | With `.git` in the home directory, two working directories without their own `.git` keep separate scopes. Linked Git worktrees share project memory while validating evidence files against their own checkout directory. Two repos with the same folder basename stay strictly isolated. Junctions and symlinks cannot escape evidence checks. |
 | Fresh-session recall | Save a random marker, open a new session without the history, ask for its key: the plugin context (`plugin:dsh-relink`) contains it. Fresh no-match turns stay silent; unrelated requests, other projects, changed evidence, expired records and unverified legacy journals (when `recallTaskRecords: false`) are not recalled automatically. |
 | Read-only mode | Set `readOnly: true` and `captureTaskRecords: true`: write tools disappear, missing DB/state directories are never created, and existing DB/vault files stay byte-identical. |

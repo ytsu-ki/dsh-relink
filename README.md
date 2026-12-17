@@ -11,7 +11,7 @@
 
 <p align="center">
   <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-orange" />
-  <img alt="Version 0.7.0-beta.1" src="https://img.shields.io/badge/version-0.7.0--beta.1-blue" />
+  <img alt="Version 0.7.0-beta.2" src="https://img.shields.io/badge/version-0.7.0--beta.2-blue" />
   <img alt="DeepSeek Harness 0.3.0-rc.2" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-4D6BFE" />
   <img alt="Node.js ^24.22.3 || >=26.13.1" src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933" />
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" />
@@ -23,7 +23,7 @@
 
 ## English
 
-**dsh-relink** (formerly `dsh-memory-team`) gives a DeepSeek Harness `0.3.x` agent local-first, verifiable project memory in SQLite or an Obsidian-compatible Markdown vault. Before each new user request reaches the model, it recalls the few verified findings that matter for the current project and stays silent on fresh no-match turns. `0.7.0-beta.1` delivers `LocalEngine` with worktree-aware scoping, storage-layer read-only enforcement, remote-host fail-closed protection and fail-closed credential screening (no remote Hindsight backend, vector reranking or UI panel in this release).
+**dsh-relink** (formerly `dsh-memory-team`) gives a DeepSeek Harness `0.3.x` agent local-first, verifiable project memory in SQLite or an Obsidian-compatible Markdown vault. Before each new user request reaches the model, it recalls the few verified findings that matter for the current project and stays silent on fresh no-match turns. `0.7.0-beta.2` delivers `LocalEngine` with opaque `revision_token` concurrency credentials, a per-repository SQLite operation ledger for crash reconciliation and legacy-only delete recovery, canonical worktree routing, storage-layer read-only enforcement, remote-host fail-closed protection and fail-closed credential screening (no remote Hindsight backend, vector reranking or UI panel in this release).
 
 > [!NOTE]
 > This is an unofficial community project and a **prerelease**. Please try it in a separate test profile first. See [Status](#status).
@@ -71,14 +71,14 @@ Fixed-corpus recall quality (`recall-corpus.mjs` + `recall-holdout.mjs`, byte-id
 
 ### Installation
 
-1. Verify `dsh-relink-0.7.0-beta.1.tgz` against `SHA256SUMS`.
+1. Verify `dsh-relink-0.7.0-beta.2.tgz` against `SHA256SUMS`.
 2. In Harness `0.3.0-rc.2`, open **Plugins > Add plugin** (preferably in a test profile) and enter the absolute path of the package.
 3. Enable **dsh-relink** and restart Harness when prompted.
 
 From the command line:
 
 ```sh
-dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.1.tgz
+dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.2.tgz
 ```
 
 Memory works immediately with local SQLite. Do not edit profile manifests or lockfiles by hand.
@@ -118,13 +118,15 @@ Give Harness a task as usual; the model decides when to search or save verified 
 
 | Tool | Availability | Purpose |
 | --- | --- | --- |
-| `project_memory_search` | Default | Search the current project; empty query lists recent records |
-| `project_memory_save` | Default (hidden when `readOnly: true`) | Save a verified fact, workflow or pitfall with evidence (parent session only) |
-| `project_memory_forget` | Default (hidden when `readOnly: true`) | Remove a record by key and current revision (parent session only) |
-| `project_memory_status` | Default | Show engine, backend, scope/checkout, read-only state, health and configuration problems |
+| `project_memory_search` | Default | Search the current project and return opaque `revision_token` values for updates/deletions; empty query lists recent records |
+| `project_memory_save` | Default (hidden when `readOnly: true`) | Save a verified fact, workflow or pitfall with evidence; updates/migrations require `expected_revision` and `expected_revision_token` (parent session only) |
+| `project_memory_forget` | Default (hidden when `readOnly: true`) | Remove a record by key, current `expected_revision` and `expected_revision_token` (parent session only) |
+| `project_memory_status` | Default | Show engine, backend, scope/checkout, read-only state, ledger/pending status, health and configuration problems |
 | `workflow_status` | Opt-in (`enableWorkflowStatus: true`) | Read-only step counts and exclusive wall-time breakdown for the current/latest turn |
 
 `team_start`, `team_wait` and `dsh-relink/legacy-stream-guard` were retired in `0.7.0-beta.1`.
+
+Creating a new key (omit `expected_revision` or pass `0`):
 
 ```json
 {
@@ -137,7 +139,22 @@ Give Harness a task as usual; the model decides when to search or save verified 
 }
 ```
 
-Evidence files are fingerprinted against the active checkout directory (`checkoutDir`), never copied; if a file changes on the current branch/worktree, the record stops being recalled automatically. Replacing a record requires its current `expected_revision`.
+Updating, migrating or forgetting an existing key (pass both `expected_revision` and `expected_revision_token` from `project_memory_search` or a prior `project_memory_save`; pass `"conflict_resolution": "select_source"` only after inspecting a `KEY_CONFLICT`):
+
+```json
+{
+  "key": "viewport-acceptance",
+  "title": "Prerequisites for 1440px acceptance",
+  "kind": "pitfall",
+  "summary": "Close both cookie and promo overlays before checking button clickability at 1440px.",
+  "evidence": "Updated Playwright trace confirmed both overlays.",
+  "files": ["tests/layout.test.js"],
+  "expected_revision": 1,
+  "expected_revision_token": "rt1.<token-from-search-or-save>"
+}
+```
+
+Evidence files are fingerprinted against the active checkout directory (`checkoutDir`), never copied; if a file changes on the current branch/worktree, the record stops being recalled automatically. Automatic recall never emits write tokens. Replacing, migrating or forgetting an existing key requires both its current `expected_revision` and `expected_revision_token` (omitting the token returns `REVISION_TOKEN_REQUIRED`).
 
 ### Configuration
 
@@ -169,8 +186,8 @@ Everything is stored locally as plaintext. Recalled excerpts are sent to your mo
 
 ### Status
 
-- **Verified (`0.7.0-beta.1`):** macOS arm64 with the DeepSeek Harness `0.3.0-rc.2` desktop runtime (headless Electron `44.11.5`, Node `24.22.3`) for both SQLite and Markdown backends (every startup run, functional probe, positive/negative same-basename control and in-process `project_memory_search` health state individually asserted and bound to the frozen `.tgz` SHA-256), full test suite (98/100 pass with real Betterleaks `1.9.0`, Basic Memory `0.23.2`, dual-worktree mid-delete `SIGKILL` recovery, corrupt tombstone fail-closed and `0.6.0-beta.2` rollback round-trip; 2 Windows ACL skips), real plugin write-path before/after publish & commit `SIGKILL` recovery, copy-based real legacy migration/rollback verification with per-file original SHA-256 manifests, and fixed-corpus benchmarks. See [docs/compatibility.md](docs/compatibility.md).
-- **Not yet verified (`0.7.0-beta.1`):** DeepSeek Harness desktop GUI window cold start, Node `>=26.13.1`, Windows (including PowerShell ACL tests), Linux, filesystems lacking atomic same-directory `link`/`rename`, and OS kernel panic / sudden power-loss durability (`fsync` is not used).
+- **Verified (`0.7.0-beta.2`):** macOS arm64 with DeepSeek Harness `0.3.0-rc.2` headless Electron Node runtime (`Electron 44.11.5`, `Node 24.22.3`) for both SQLite and Markdown backends (conventional probes + live CLI counterexamples for legacy clobber refusal, `REVISION_TOKEN_REQUIRED`, stale legacy/gen-1 token rejection, legacy-only physical deletion, and isolated beta.1 -> beta.2 profile upgrade), full automated test suite (112/114 pass with real Betterleaks `1.9.0`, Basic Memory `0.23.2`, real `0.6.0-beta.2` dual-worktree collision & round-trip, cross-process races, write/delete `SIGKILL` breakpoints and cross-volume `EXDEV` recovery; 2 Windows ACL skips), and independent subagent verification in an isolated temp directory. See [docs/compatibility.md](docs/compatibility.md).
+- **Not yet verified (`0.7.0-beta.2`):** DeepSeek Harness desktop GUI window cold start, Node `>=26.13.1`, Windows (including PowerShell ACL tests), Linux, filesystems lacking atomic same-directory `link`/`rename` (and the narrow no-hardlink window against unlocked external editors), and OS kernel panic / sudden power-loss durability (`fsync` is not used).
 
 ### Upgrading from 0.6.x (or 0.5.x)
 
@@ -206,7 +223,7 @@ Tests run with official Harness `0.3.0-rc.2` components and simulated models; no
 
 ## 简体中文
 
-**鱼的记忆（dsh-relink）**（原名 `dsh-memory-team`）为 DeepSeek Harness `0.3.x` 提供本地优先、可验证的项目记忆能力，支持本地 SQLite 或 Obsidian 兼容的 Markdown 知识库。每次新的用户输入发送给模型之前，它为当前项目召回少量真正相关的已验证结论，在全新无命中轮次保持静默。`0.7.0-beta.1` 聚焦交付 `LocalEngine`，提供 Worktree 感知作用域、存储层真只读保护、远端宿主 fail-closed 拒绝与凭据扫描失败不外发（本版本不扩展至远端 Hindsight、向量重排或 UI 面板）。
+**鱼的记忆（dsh-relink）**（原名 `dsh-memory-team`）为 DeepSeek Harness `0.3.x` 提供本地优先、可验证的项目记忆能力，支持本地 SQLite 或 Obsidian 兼容的 Markdown 知识库。每次新的用户输入发送给模型之前，它为当前项目召回少量真正相关的已验证结论，在全新无命中轮次保持静默。`0.7.0-beta.2` 聚焦交付 `LocalEngine`，提供不透明 `revision_token` 并发凭据与持久代际、按规范仓库隔离的 SQLite 轻量操作账本（支持写入/删除断点恢复与仅旧副本删除续跑）、Worktree 规范路由、存储层真只读保护、远端宿主 fail-closed 拒绝与凭据扫描失败不外发（本版本不扩展至远端 Hindsight、向量重排或 UI 面板）。
 
 > [!NOTE]
 > 这是一个非官方的社区项目，目前为**预发布版**。请先在单独的测试配置（profile）中试用，详见[项目状态](#项目状态)。
@@ -254,14 +271,14 @@ Tests run with official Harness `0.3.0-rc.2` components and simulated models; no
 
 ### 安装
 
-1. 使用 `SHA256SUMS` 核对候选包 `dsh-relink-0.7.0-beta.1.tgz` 的校验和。
+1. 使用 `SHA256SUMS` 核对候选包 `dsh-relink-0.7.0-beta.2.tgz` 的校验和。
 2. 在 Harness `0.3.0-rc.2` 中打开 **Plugins > Add plugin**（建议使用独立测试配置），输入安装包绝对路径。
 3. 启用 **鱼的记忆**，按提示重启 Harness。
 
 命令行安装：
 
 ```sh
-dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.1.tgz
+dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.2.tgz
 ```
 
 默认使用本地 SQLite，开箱即用。请不要手动编辑配置清单或锁文件。
@@ -301,10 +318,10 @@ node scripts/setup-retrieval.mjs
 
 | 工具 | 可用条件 | 用途 |
 | --- | --- | --- |
-| `project_memory_search` | 默认 | 检索当前项目；空查询列出近期记录 |
-| `project_memory_save` | 默认（`readOnly: true` 时隐藏） | 保存带证据的已验证事实、工作流或踩坑经验（仅主会话） |
-| `project_memory_forget` | 默认（`readOnly: true` 时隐藏） | 按键名与当前修订号删除记录（仅主会话） |
-| `project_memory_status` | 默认 | 查看引擎、后端、作用域/检出目录、只读状态、健康状态与配置问题 |
+| `project_memory_search` | 默认 | 检索当前项目并返回用于更新/删除的不透明 `revision_token`；空查询列出近期记录 |
+| `project_memory_save` | 默认（`readOnly: true` 时隐藏） | 保存带证据的已验证事实、工作流或踩坑经验；更新/迁移必须同时携带 `expected_revision` 与 `expected_revision_token`（仅主会话） |
+| `project_memory_forget` | 默认（`readOnly: true` 时隐藏） | 按键名、当前 `expected_revision` 与 `expected_revision_token` 删除记录（仅主会话） |
+| `project_memory_status` | 默认 | 查看引擎、后端、作用域/检出目录、只读状态、操作账本/待办状态、健康状态与配置问题 |
 | `workflow_status` | 可选（`enableWorkflowStatus: true`） | 只读查看当前/最近一轮任务的步数与互斥耗时分解 |
 
 `team_start`、`team_wait` 与 `dsh-relink/legacy-stream-guard` 已在 `0.7.0-beta.1` 中移除。
@@ -339,8 +356,8 @@ node scripts/setup-retrieval.mjs
 
 ### 项目状态
 
-- **已验证（`0.7.0-beta.1`）**：macOS arm64 下真实 DeepSeek Harness `0.3.0-rc.2` 桌面运行时（headless Electron `44.11.5`、Node `24.22.3`）SQLite 与 Markdown 两套验收（全部冷启动、功能探针、同名仓正反对照及同次 `project_memory_search` 状态逐项断言并绑定冻结 `.tgz` SHA-256）；全量单测 98/100 通过（含真实 Betterleaks `1.9.0`、Basic Memory `0.23.2`、双 worktree 删除中断 `SIGKILL` 恢复、墓碑损坏 fail-closed 与 `0.6.0-beta.2` 回退往返，跳过 2 项 Windows ACL 用例）；真实插件写入路径发布前后 `SIGKILL` 崩溃与外部编辑并发交错测试；真实旧库与 Vault 副本迁移/回退核验（含逐文件原件 SHA-256 清单）；固定题集基准对比。详见 [docs/compatibility.md](docs/compatibility.md)。
-- **尚未验证（`0.7.0-beta.1`）**：桌面 App GUI 窗口手动冷启动、Node `>=26.13.1`、Windows（含 PowerShell ACL 测试）、Linux 平台、不支持同目录原子 `link`/`rename` 的文件系统，以及操作系统内核崩溃/突然掉电持久性（写入未调用 `fsync`）。
+- **已验证（`0.7.0-beta.2`）**：macOS arm64 下真实 DeepSeek Harness `0.3.0-rc.2` 桌面运行时（headless Electron `44.11.5`、Node `24.22.3`）SQLite 与 Markdown 两套验收（含全部原常规探针、真实 CLI 反例工具校验、磁盘事实核验及隔离 profile 从 `beta.1` 升级 `beta.2` 流程）；全量单测 112/114 通过（含真实 Betterleaks `1.9.0`、Basic Memory `0.23.2`、真实 `0.6.0-beta.2` 双 worktree 碰撞与往返、双进程竞争、写入/删除全断点 `SIGKILL` 与跨卷 `EXDEV` 恢复，跳过 2 项 Windows ACL 用例）；未参与实现的独立子代理在临时目录完成复验。详见 [docs/compatibility.md](docs/compatibility.md)。
+- **尚未验证（`0.7.0-beta.2`）**：桌面 App GUI 窗口手动冷启动、Node `>=26.13.1`、Windows（含 PowerShell ACL 测试）、Linux 平台、不支持同目录原子 `link`/`rename` 的文件系统（以及无硬链文件系统下相对外部无锁编辑器的窄窗口），以及操作系统内核崩溃/突然掉电持久性（写入未调用 `fsync`）。
 
 ### 从 0.6.x（或 0.5.x）升级
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-relink",
-  "version": "0.7.0-beta.1",
+  "version": "0.7.0-beta.2",
   "description": "Local-first project memory in SQLite or an Obsidian-compatible Markdown vault for DeepSeek Harness 0.3.x, with worktree-aware scoping, storage-level read-only enforcement and fail-closed secret screening.",
   "icon": "./icon.jpg",
   "author": "ytsu-ki",
