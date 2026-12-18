@@ -336,3 +336,60 @@ test('P1-B: two OS processes racing update on a renamed Markdown note produce st
   assert.deepEqual(mdFiles, ['renamed-race-slot.md'])
   assert(fileURLToPath(import.meta.url).endsWith('.test.js'))
 })
+
+test('cross-backend unmasked same-key conflict surfaces KEY_CONFLICT even on secondary-only body phrase queries', async t => {
+  const w = await workspace(t)
+  const scope = await projectScope(w.project)
+
+  // Seed same key in BOTH SQLite (distinct phrase) and Markdown (distinct phrase) without any ledger mask.
+  const seedSql = new SqliteStore(w.database)
+  await seedSql.save(scope.project, {
+    key: 'cross-body-conflict',
+    title: 'Cross body conflict SQL',
+    kind: 'fact',
+    summary: 'BETA_SQL_ONLY_PHRASE_UNIQUE',
+    evidence: 'SQLite copy.',
+    expected: 0,
+  }, [], 's-sql')
+  seedSql.close()
+
+  const mdFacts = join(w.vault, 'projects', scopeOf(scope.project), 'facts')
+  await mkdir(mdFacts, { recursive: true })
+  await writeFile(join(mdFacts, 'cross-body-conflict.md'), encodeNote({
+    title: 'Cross body conflict MD', type: 'note', tags: ['dsh', 'verified'],
+    dsh_project: scope.project, dsh_key: 'cross-body-conflict', dsh_kind: 'fact',
+    dsh_status: 'verified', dsh_updated_at: Date.now(), dsh_files: [], dsh_source_session: 's-md',
+  }, '# Cross body conflict MD\n\n## Conclusion\nALPHA_MD_ONLY_PHRASE_UNIQUE\n\n## Evidence\nMD copy.\n'))
+
+  const svc = memoryService(t, w, 'markdown')
+  // Explicit search for a phrase ONLY present in the secondary SQLite copy must surface KEY_CONFLICT (not no-match)!
+  const expSec = await svc.search(scope, 'BETA_SQL_ONLY_PHRASE_UNIQUE', { includeWriteTokens: true })
+  assert.equal(expSec.status, 'degraded')
+  assert.equal(expSec.diagnostics.degraded, 'key-conflict')
+  const kc = expSec.diagnostics.key_conflicts?.find(c => c.key === 'cross-body-conflict')
+  assert(kc && kc.candidates.length === 2, JSON.stringify(expSec.diagnostics))
+
+  // Auto-recall for the secondary-only phrase must withhold BOTH copies and stay degraded!
+  const autoSec = await svc.search(scope, 'BETA_SQL_ONLY_PHRASE_UNIQUE', { includeWriteTokens: false })
+  assert.equal(autoSec.status, 'degraded')
+  assert.equal(autoSec.records.length, 0)
+  assert.equal(autoSec.diagnostics.degraded, 'key-conflict')
+
+  // After resolving the conflict with select_source (picking Markdown), the old SQLite copy is masked and
+  // searching BETA_SQL_ONLY_PHRASE_UNIQUE must return no-match (zero masked resurrection)!
+  const mdCand = kc.candidates.find(c => c.backend === 'markdown')
+  assert(mdCand?.revision_token)
+  await svc.save(scope, {
+    ...fact,
+    key: 'cross-body-conflict',
+    title: 'Resolved MD title',
+    summary: 'GAMMA_RESOLVED_ONLY',
+    expected_revision: mdCand.revision,
+    expected_revision_token: mdCand.revision_token,
+    conflict_resolution: 'select_source',
+  }, 'resolve-s')
+  const afterResolve = await svc.search(scope, 'BETA_SQL_ONLY_PHRASE_UNIQUE', { includeWriteTokens: true })
+  assert.equal(afterResolve.status, 'no-match')
+  assert.equal(afterResolve.records.length, 0)
+  await svc.close()
+})
