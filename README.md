@@ -40,7 +40,7 @@
 - **Safe defaults & fail-closed boundaries.** Automatic task journaling (`captureTaskRecords`) and automatic recall of unverified task history (`recallTaskRecords`) are both off by default. Remote execution hosts (e.g. SSH) fail closed (`REMOTE_HOST_UNSUPPORTED`) without touching local paths. Configured secret-scanner failures fail closed before reaching storage for plugin `search`, `save`, `forget`, `recordTurn` and the engine-level `screenOutbound` helper (the plugin does not intercept unrelated host or other-tool network requests).
 - **Nothing runs in the background.** No file watchers, timers or helper processes. Services start on first use, and external Markdown edits are picked up on the next read.
 - **Native and PTC tool-root compatible.** Tools declare `host: 'independent'` and run cleanly under both Native and composable PTC (`run_code`) tool roots in DSH `0.3.0-rc.2`.
-- **In-place upgrades & tested rollback.** `0.5.x` and `0.6.x` SQLite databases and Markdown vaults are read in place without rewriting existing files, and bidirectional `0.6.0-beta.2 <-> 0.7.0-beta.1` data compatibility is verified on copies of real stores.
+- **In-place upgrades & tested rollback.** `0.5.x` and `0.6.x` SQLite databases and Markdown vaults are read in place without rewriting existing files, and bidirectional `0.6.0-beta.2 <-> 0.7.0-beta.5` data compatibility and rollback visibility boundaries are verified on copies of real stores.
 
 ### Measured in 0.7.0-beta.1
 

@@ -282,6 +282,7 @@ const expectedChecks = values['no-plugin']
       readonly_write_tools_hidden: true,
       readonly_zero_db_dir: true,
       readonly_zero_state_dir: true,
+      readonly_missing_state_for_managed_rejected: true,
       ...(values.backend === 'sqlite'
         ? { readonly_existing_db_still_recalls: true, readonly_existing_db_bytes_unchanged: true }
         : { default_zero_journals: true, readonly_markdown_still_recalls: true }),
@@ -308,14 +309,14 @@ const result = {
   passed: false,
 }
 
-const recordProbe = (name, run, { expectPrompt, expectTool = false, expectSearch = false, expectToolError = false } = {}) => {
+const recordProbe = (name, run, { expectPrompt, expectTool = false, expectSearch = false, expectToolError = false, allowOutageNotice = false } = {}) => {
   const minRequests = (expectTool || expectSearch || expectToolError) ? 2 : 1
   const exitZero = run.code === 0
   const noPluginStderr = !hasPluginStderrError(run.stderr)
   const capturedRequests = run.requests.length >= minRequests
   const firstMessages = run.requests[0]?.messages ?? []
   const promptReachedModel = Boolean(capturedRequests && Array.isArray(firstMessages) && firstMessages.length >= 2 && JSON.stringify(firstMessages).includes(expectPrompt))
-  const noOutageNotice = !hasOutageNotice(firstMessages)
+  const noOutageNotice = allowOutageNotice ? true : !hasOutageNotice(firstMessages)
   const toolRaw = (expectTool || expectSearch || expectToolError) ? rawToolText(run) : null
   const toolPayload = (expectTool || expectSearch) ? parseToolJson(run) : null
   const toolRoundtrip = expectToolError
@@ -639,12 +640,14 @@ try {
       result.checks.default_zero_journals = journals.length === 0
     }
 
-    // Storage-layer true read-only zero-write verification in real host (missing DB/state).
+    // Storage-layer true read-only zero-write verification in real host (fresh missing DB/state).
     const roDbDir = join(root, 'ro-missing-db')
     const roStateDir = join(root, 'ro-missing-state')
+    const roEmptyVault = join(root, 'ro-empty-vault')
+    if (values.backend === 'markdown') await mkdir(roEmptyVault, { recursive: true })
     await writePatch(profile, {
       database: join(roDbDir, 'memory.sqlite'),
-      knowledgeRoot: values.backend === 'markdown' ? vault : '',
+      knowledgeRoot: values.backend === 'markdown' ? roEmptyVault : '',
       stateDir: roStateDir,
       readOnly: true,
       captureTaskRecords: true,
@@ -656,20 +659,48 @@ try {
     result.checks.readonly_write_tools_hidden = roProbe.ok && !roTools.includes('project_memory_save') && !roTools.includes('project_memory_forget') && roTools.includes('project_memory_search')
     result.checks.readonly_zero_db_dir = roProbe.ok && await stat(roDbDir).then(() => false, err => err.code === 'ENOENT')
     result.checks.readonly_zero_state_dir = roProbe.ok && await stat(roStateDir).then(() => false, err => err.code === 'ENOENT')
+    assert.equal(roSearch?.status, 'no-match')
+    assert.equal(roSearch?.diagnostics?.read_only, true)
+
+    // Verify opening the already-managed store with a MISSING stateDir is rejected fail-closed (STATE_REQUIRED) and creates zero state!
+    await writePatch(profile, {
+      database: defaultDbPath,
+      knowledgeRoot: values.backend === 'markdown' ? vault : '',
+      stateDir: roStateDir,
+      readOnly: true,
+      captureTaskRecords: true,
+    })
+    const [roManagedMissingRun] = await task('What is the host acceptance kestrel marker? SEARCH_PROBE::{"query":"host acceptance kestrel marker","include_stale":false}')
+    const { entry: roManagedMissingProbe, toolPayload: roManagedMissingSearch } = recordProbe('readonly_managed_missing_state', roManagedMissingRun, { expectPrompt: 'kestrel marker', expectSearch: true, allowOutageNotice: true })
+    result.checks.readonly_missing_state_for_managed_rejected = Boolean(
+      roManagedMissingProbe.ok
+      && roManagedMissingSearch?.status === 'unavailable'
+      && roManagedMissingSearch?.diagnostics?.code === 'STATE_REQUIRED'
+      && await stat(roStateDir).then(() => false, err => err.code === 'ENOENT'),
+    )
+
+    // Verify opening the already-managed store WITH its paired stateDir in readOnly mode still recalls with zero disk mutations!
     if (values.backend === 'markdown') {
+      await writePatch(profile, {
+        database: join(roDbDir, 'memory.sqlite'),
+        knowledgeRoot: vault,
+        stateDir: defaultStateDir,
+        readOnly: true,
+        captureTaskRecords: true,
+      })
+      const [roPairedMdRun] = await task('What is the host acceptance kestrel marker? SEARCH_PROBE::{"query":"host acceptance kestrel marker","include_stale":false}')
+      const { entry: roPairedMdProbe, toolPayload: roPairedMdSearch } = recordProbe('readonly_existing_markdown', roPairedMdRun, { expectPrompt: 'kestrel marker', expectSearch: true })
       result.checks.readonly_markdown_still_recalls = Boolean(
-        roProbe.ok && roSearch?.status === 'ok' && roSearch?.diagnostics?.read_only === true
-        && JSON.stringify(roRun.requests[0].messages).includes('HOSTMARKER'),
+        roPairedMdProbe.ok && roPairedMdSearch?.status === 'ok' && roPairedMdSearch?.diagnostics?.read_only === true
+        && JSON.stringify(roPairedMdRun.requests[0].messages).includes('HOSTMARKER'),
       )
     } else {
-      assert.equal(roSearch?.status, 'no-match')
-      assert.equal(roSearch?.diagnostics?.read_only, true)
       assert.equal(roSearch?.diagnostics?.database_exists, false)
       const dbHashBefore = await sha256File(defaultDbPath)
       await writePatch(profile, {
         database: defaultDbPath,
         knowledgeRoot: '',
-        stateDir: roStateDir,
+        stateDir: defaultStateDir,
         readOnly: true,
         captureTaskRecords: true,
       })
