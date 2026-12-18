@@ -1389,7 +1389,7 @@ for (const backend of BACKENDS) {
     assert.equal(mig.outcome, 'COMMITTED')
     await svc2.close()
 
-    // --- D2: Repeated refreshStoreEpoch (API AND CLI) before any 0.7 write MUST always mint a new store_epoch and expire tokens! ---
+    // --- D2: Missing ledger refuses refreshStoreEpoch; on a managed store repeated refreshStoreEpoch (API AND CLI) with ZERO writes to epoch-seed always mints a new store_epoch and expires tokens! ---
     const w2 = await workspace(t)
     const { mainRepo: m2 } = await createGitRepoWithWorktrees(w2.dir, 'b3epoch', ['wt1'])
     const m2Scope = await projectScope(m2)
@@ -1399,13 +1399,19 @@ for (const backend of BACKENDS) {
       await seedMarkdownNote(w2.vault, m2, 'epoch-seed', { summary: 'EPOCH_SEED_BODY' })
     }
     const svcE = memoryService(t, w2, backend)
+    // Missing ledger MUST be refused and never fabricated by refreshStoreEpoch.
+    await assert.rejects(svcE.refreshStoreEpoch(m2Scope), error => error.code === 'LEDGER_MISSING')
+    // Establish managed store with one unrelated key (leaving epoch-seed completely untouched!).
+    await svcE.save(m2Scope, { ...fact, key: 'epoch-init-other', summary: 'Initialize managed ledger only.' }, 's-init')
     const r1 = await svcE.refreshStoreEpoch(m2Scope)
+    assert.equal(r1.refreshed, true)
     assert.equal(r1.epoch_number, 2)
     const tok1 = (await svcE.search(m2Scope, 'EPOCH_SEED_BODY')).records[0]
     assert(tok1?.revision_token)
 
-    // Second refresh with ZERO intervening 0.7 writes MUST advance epoch_number (2 -> 3) and mint a distinct store_epoch!
+    // Second refresh with ZERO intervening content writes MUST advance epoch_number (2 -> 3) and mint a distinct store_epoch!
     const r2 = await svcE.refreshStoreEpoch(m2Scope)
+    assert.equal(r2.refreshed, true)
     assert.equal(r2.epoch_number, 3)
     assert.notEqual(r2.store_epoch, r1.store_epoch)
     await assert.rejects(

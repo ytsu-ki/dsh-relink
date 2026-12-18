@@ -12,7 +12,7 @@
 //   node scripts/migrate.mjs --remove-legacy-snapshots   # delete 0.5.x Orama JSON snapshots
 //   node scripts/migrate.mjs --remove-catalogs           # delete derived SQLite catalogs (rebuilt on next use)
 //   node scripts/migrate.mjs --operation-status OP_ID --project DIR [--backend sqlite|markdown] [--state-dir DIR] [--database FILE] [--vault DIR]
-//   node scripts/migrate.mjs --refresh-epoch --project DIR [--backend sqlite|markdown] [--state-dir DIR] [--database FILE] [--vault DIR]
+//   node scripts/migrate.mjs --refresh-epoch [--operation-id OP_ID] --project DIR [--backend sqlite|markdown] [--state-dir DIR] [--database FILE] [--vault DIR]
 import { parseArgs } from 'node:util'
 import { readFile, readdir, lstat, stat, rm } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
@@ -29,7 +29,7 @@ import {
   readAnchorReadOnly,
   readOperationReadOnly,
   readStoreGroupMarkerFileReadOnly,
-  withLedgerWriteTransaction,
+  refreshEpochTransaction,
 } from '../lib/core/ledger.js'
 import {
   createSnapshotManifest,
@@ -52,6 +52,7 @@ const { values } = parseArgs({ options: {
   'remove-legacy-snapshots': { type: 'boolean', default: false },
   'remove-catalogs': { type: 'boolean', default: false },
   'operation-status': { type: 'string' },
+  'operation-id': { type: 'string' },
   'refresh-epoch': { type: 'boolean', default: false },
 } })
 
@@ -156,37 +157,45 @@ if (values['operation-status'] !== undefined) {
 }
 
 if (values['refresh-epoch']) {
-  if (!values.project) throw new Error('--refresh-epoch requires --project <absolute-path>')
-  const scope = await projectScope(values.project, { projectRoot: settings.projectRoot || '' })
-  if (scope.remote || !scope.project) throw new Error('Unable to resolve local canonical project scope')
-  const backend = resolveEffectiveBackend(scope)
-  const storeLoc = backend === 'markdown' ? canonicalLocation(vault) : canonicalLocation(database)
-  if (!storeLoc) throw new Error(`Missing store path for backend ${backend}`)
-  const lp = ledgerFilePath(stateDir, scope.project)
-  const result = await withLedgerWriteTransaction({
-    ledgerPath: lp,
-    projectDigest: digestHex(scope.project),
-    primaryBackend: backend,
-    primaryStoreDigest: digestHex(storeLoc),
-    storePath: storeLoc,
-    canonicalProject: scope.project,
-    stateDir,
-  }, async tx => {
-    const pending = tx.getPendingOps()
-    if (pending.length > 0) {
-      throw Object.assign(new Error('Cannot refresh store epoch while pending operations exist; reconcile them first'), { code: 'OPERATION_PENDING' })
+  if (!values.project) {
+    console.log(JSON.stringify({ ok: false, refreshed: false, code: 'INVALID_ARGUMENT', error: '--refresh-epoch requires --project <absolute-path>' }, null, 2))
+    process.exit(1)
+  }
+  try {
+    const scope = await projectScope(values.project, { projectRoot: settings.projectRoot || '' })
+    if (scope.remote || !scope.project) {
+      console.log(JSON.stringify({ ok: false, refreshed: false, code: 'PROJECT_SCOPE_UNAVAILABLE' }, null, 2))
+      process.exit(1)
     }
-    const next = tx.bumpEpoch()
-    return {
-      refreshed: true,
-      project_digest: digestHex(scope.project).slice(0, 16),
-      primary_backend: next.primary_backend,
-      store_epoch: next.store_epoch,
-      epoch_number: next.epoch_number,
+    const backend = resolveEffectiveBackend(scope)
+    const storeLoc = backend === 'markdown' ? canonicalLocation(vault) : canonicalLocation(database)
+    if (!storeLoc) {
+      console.log(JSON.stringify({ ok: false, refreshed: false, code: 'INVALID_ARGUMENT', error: `Missing store path for backend ${backend}` }, null, 2))
+      process.exit(1)
     }
-  })
-  console.log(JSON.stringify(result, null, 2))
-  process.exit(0)
+    const lp = ledgerFilePath(stateDir, scope.project)
+    const result = await refreshEpochTransaction({
+      ledgerPath: lp,
+      projectDigest: digestHex(scope.project),
+      primaryBackend: backend,
+      primaryStoreDigest: digestHex(storeLoc),
+      storePath: storeLoc,
+      canonicalProject: scope.project,
+      stateDir,
+      operationId: values['operation-id'] ?? null,
+    })
+    console.log(JSON.stringify(result, null, 2))
+    process.exit(0)
+  } catch (error) {
+    console.log(JSON.stringify({
+      ok: false,
+      refreshed: false,
+      code: error?.code || 'REFRESH_FAILED',
+      outcome: error?.outcome || 'NOT_APPLIED',
+      error: error?.message || 'Epoch refresh rejected',
+    }, null, 2))
+    process.exit(1)
+  }
 }
 
 const targetedMode = Boolean(
