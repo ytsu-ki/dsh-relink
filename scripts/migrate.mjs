@@ -11,6 +11,7 @@
 //   node scripts/migrate.mjs --upgrade-source empty|0.6|beta.1 --project DIR [--backend sqlite|markdown] [--state-dir DIR] [--database FILE] [--vault DIR]
 //   node scripts/migrate.mjs --remove-legacy-snapshots   # delete 0.5.x Orama JSON snapshots
 //   node scripts/migrate.mjs --remove-catalogs           # delete derived SQLite catalogs (rebuilt on next use)
+//   node scripts/migrate.mjs --operation-status OP_ID --project DIR [--backend sqlite|markdown] [--state-dir DIR] [--database FILE] [--vault DIR]
 //   node scripts/migrate.mjs --refresh-epoch --project DIR [--backend sqlite|markdown] [--state-dir DIR] [--database FILE] [--vault DIR]
 import { parseArgs } from 'node:util'
 import { readFile, readdir, lstat, stat, rm } from 'node:fs/promises'
@@ -26,6 +27,7 @@ import {
   inspectLedgerFileSummary,
   ledgerFilePath,
   readAnchorReadOnly,
+  readOperationReadOnly,
   readStoreGroupMarkerFileReadOnly,
   withLedgerWriteTransaction,
 } from '../lib/core/ledger.js'
@@ -49,6 +51,7 @@ const { values } = parseArgs({ options: {
   'upgrade-source': { type: 'string' },
   'remove-legacy-snapshots': { type: 'boolean', default: false },
   'remove-catalogs': { type: 'boolean', default: false },
+  'operation-status': { type: 'string' },
   'refresh-epoch': { type: 'boolean', default: false },
 } })
 
@@ -76,6 +79,80 @@ function resolveEffectiveBackend(scope) {
   if (!settings.knowledgeProject) return 'markdown'
   if (settings.knowledgeProjectCanonical && scope?.project === settings.knowledgeProjectCanonical) return 'markdown'
   return 'sqlite'
+}
+
+if (values['operation-status'] !== undefined) {
+  const opId = values['operation-status'].trim()
+  if (!/^[A-Za-z0-9._-]{8,128}$/.test(opId)) {
+    console.log(JSON.stringify({ ok: false, code: 'INVALID_ARGUMENT', error: 'operation-status requires a valid 8-128 char ASCII operation_id' }, null, 2))
+    process.exit(1)
+  }
+  if (!values.project) {
+    console.log(JSON.stringify({ ok: false, code: 'INVALID_ARGUMENT', error: '--operation-status requires --project <absolute-path>' }, null, 2))
+    process.exit(1)
+  }
+  const scope = await projectScope(values.project, { projectRoot: settings.projectRoot || '' })
+  if (scope.remote || !scope.project) {
+    console.log(JSON.stringify({ ok: false, code: 'PROJECT_SCOPE_UNAVAILABLE' }, null, 2))
+    process.exit(1)
+  }
+  const backend = resolveEffectiveBackend(scope)
+  const primaryStorePath = backend === 'markdown' ? vault : database
+  const verified = verifyManagedStateReadOnly({
+    canonicalProject: scope.project,
+    primaryBackend: backend,
+    primaryStorePath,
+    stateDir,
+    strictEra: false,
+    requireManaged: false,
+  })
+  if (!verified.ok) {
+    console.log(JSON.stringify({
+      ok: false,
+      found: false,
+      operation_id: opId,
+      code: verified.code,
+      blockers: verified.blockers,
+    }, null, 2))
+    process.exit(1)
+  }
+  const res = readOperationReadOnly({
+    ledgerPath: ledgerFilePath(stateDir, scope.project),
+    opId,
+    projectDigest: digestHex(scope.project),
+    primaryBackend: backend,
+    primaryStoreDigest: digestHex(canonicalLocation(primaryStorePath)),
+  })
+  if (!res.ok) {
+    console.log(JSON.stringify({ ok: false, found: false, operation_id: opId, code: res.code }, null, 2))
+    process.exit(1)
+  }
+  if (!res.operation) {
+    console.log(JSON.stringify({
+      ok: true,
+      found: false,
+      operation_id: opId,
+      project_digest: digestHex(scope.project).slice(0, 16),
+      primary_backend: backend,
+    }, null, 2))
+    process.exit(0)
+  }
+  let parsedResult = null
+  try { parsedResult = res.operation.result_json ? JSON.parse(res.operation.result_json) : null } catch { parsedResult = null }
+  console.log(JSON.stringify({
+    ok: true,
+    found: true,
+    operation_id: res.operation.op_id,
+    key: res.operation.key,
+    op_type: res.operation.op_type,
+    status: res.operation.status,
+    outcome: res.operation.result_code ?? res.operation.status,
+    error_code: res.operation.error_code ?? null,
+    result: parsedResult,
+    project_digest: digestHex(scope.project).slice(0, 16),
+    primary_backend: backend,
+  }, null, 2))
+  process.exit(0)
 }
 
 if (values['refresh-epoch']) {
