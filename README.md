@@ -11,7 +11,7 @@
 
 <p align="center">
   <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-orange" />
-  <img alt="Version 0.7.0-beta.4" src="https://img.shields.io/badge/version-0.7.0--beta.4-blue" />
+  <img alt="Version 0.7.0-beta.6" src="https://img.shields.io/badge/version-0.7.0--beta.6-blue" />
   <img alt="DeepSeek Harness 0.3.0-rc.2" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-4D6BFE" />
   <img alt="Node.js ^24.22.3 || >=26.13.1" src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933" />
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green" />
@@ -23,7 +23,7 @@
 
 ## English
 
-**dsh-relink** (formerly `dsh-memory-team`) gives a DeepSeek Harness `0.3.x` agent local-first, verifiable project memory in SQLite or an Obsidian-compatible Markdown vault. Before each new user request reaches the model, it recalls the few verified findings that matter for the current project and stays silent on fresh no-match turns. `0.7.0-beta.4` delivers `LocalEngine` with opaque `revision_token` concurrency credentials, a per-repository SQLite operation ledger for crash reconciliation and legacy-only delete recovery, canonical worktree routing, storage-layer read-only enforcement, remote-host fail-closed protection and fail-closed credential screening (no remote Hindsight backend, vector reranking or UI panel in this release).
+**dsh-relink** (formerly `dsh-memory-team`) gives a DeepSeek Harness `0.3.x` agent local-first, verifiable project memory in SQLite or an Obsidian-compatible Markdown vault. Before each new user request reaches the model, it recalls the few verified findings that matter for the current project and stays silent on fresh no-match turns. `0.7.0-beta.6` delivers `LocalEngine` with opaque `revision_token` concurrency credentials, a per-repository SQLite operation ledger with external store-group markers and unified preflight/startup verification (`scripts/migrate.mjs`), Markdown logical-key/physical-path unity for renamed and duplicate notes, SQLite rowid-reuse delete crash recovery, idempotent `--refresh-epoch`, canonical worktree routing, storage-layer read-only enforcement, remote-host fail-closed protection and fail-closed credential screening (no remote Hindsight backend, vector reranking or UI panel in this release).
 
 > [!NOTE]
 > This is an unofficial community project and a **prerelease**. Please try it in a separate test profile first. See [Status](#status).
@@ -40,7 +40,7 @@
 - **Safe defaults & fail-closed boundaries.** Automatic task journaling (`captureTaskRecords`) and automatic recall of unverified task history (`recallTaskRecords`) are both off by default. Remote execution hosts (e.g. SSH) fail closed (`REMOTE_HOST_UNSUPPORTED`) without touching local paths. Configured secret-scanner failures fail closed before reaching storage for plugin `search`, `save`, `forget`, `recordTurn` and the engine-level `screenOutbound` helper (the plugin does not intercept unrelated host or other-tool network requests).
 - **Nothing runs in the background.** No file watchers, timers or helper processes. Services start on first use, and external Markdown edits are picked up on the next read.
 - **Native and PTC tool-root compatible.** Tools declare `host: 'independent'` and run cleanly under both Native and composable PTC (`run_code`) tool roots in DSH `0.3.0-rc.2`.
-- **In-place upgrades & tested rollback.** `0.5.x` and `0.6.x` SQLite databases and Markdown vaults are read in place without rewriting existing files, and bidirectional `0.6.0-beta.2 <-> 0.7.0-beta.5` data compatibility and rollback visibility boundaries are verified on copies of real stores.
+- **In-place upgrades & tested rollback.** `0.5.x` and `0.6.x` SQLite databases and Markdown vaults are read in place without rewriting existing files, and bidirectional `0.6.0-beta.2 <-> 0.7.0-beta.6` data compatibility and rollback visibility boundaries are verified on copies of real stores.
 
 ### Measured in 0.7.0-beta.1
 
@@ -71,14 +71,14 @@ Fixed-corpus recall quality (`recall-corpus.mjs` + `recall-holdout.mjs`, byte-id
 
 ### Installation
 
-1. Verify `dsh-relink-0.7.0-beta.4.tgz` against `SHA256SUMS`.
+1. Verify `dsh-relink-0.7.0-beta.6.tgz` against `SHA256SUMS`.
 2. In Harness `0.3.0-rc.2`, open **Plugins > Add plugin** (preferably in a test profile) and enter the absolute path of the package.
 3. Enable **dsh-relink** and restart Harness when prompted.
 
 From the command line:
 
 ```sh
-dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.4.tgz
+dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.6.tgz
 ```
 
 Memory works immediately with local SQLite. Do not edit profile manifests or lockfiles by hand.
@@ -162,7 +162,7 @@ All settings are optional and can be changed in the plugin settings.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `engine` | `'local'` | Memory engine (`local` / `LocalEngine` only in `0.7.0-beta.4`) |
+| `engine` | `'local'` | Memory engine (`local` / `LocalEngine` only in `0.7.0-beta.6`) |
 | `database` | `$DSH_PROFILE_DIR/data/dsh-memory-team.sqlite` | SQLite database (absolute path) |
 | `knowledgeRoot` | unset | Absolute path of an existing Markdown vault |
 | `knowledgeProject` | all projects | Only this project uses the vault; others use SQLite |
@@ -186,8 +186,8 @@ Everything is stored locally as plaintext. Recalled excerpts are sent to your mo
 
 ### Status
 
-- **Verified (`0.7.0-beta.4`):** macOS arm64 with DeepSeek Harness `0.3.0-rc.2` headless Electron Node runtime (`Electron 44.11.5`, `Node 24.22.3`) for both SQLite and Markdown backends (conventional probes + live CLI counterexamples for legacy clobber refusal, `REVISION_TOKEN_REQUIRED`, stale legacy/gen-1 token rejection, legacy-only physical deletion, and isolated beta.1 -> beta.4 profile upgrade), full automated test suite (118/120 pass with real Betterleaks `1.9.0`, Basic Memory `0.23.2`, real `0.6.0-beta.2` dual-worktree collision & round-trip, cross-process races, write/delete `SIGKILL` breakpoints, cross-volume `EXDEV` recovery, conflict `select_source` over existing primary, cross-session `operation_id` resume, pre-epoch missing-ledger guards, and cross-backend migration; 2 Windows ACL skips), and independent subagent verification in an isolated temp directory. See [docs/compatibility.md](docs/compatibility.md).
-- **Not yet verified (`0.7.0-beta.4`):** DeepSeek Harness desktop GUI window cold start, Node `>=26.13.1`, Windows (including PowerShell ACL tests), Linux, filesystems lacking atomic same-directory `link`/`rename` (and the narrow no-hardlink window against unlocked external editors), and OS kernel panic / sudden power-loss durability (`fsync` is not used).
+- **Verified (`0.7.0-beta.6`):** macOS arm64 (offline) with DeepSeek Harness `0.3.0-rc.2` headless Electron Node runtime (`Electron 44.11.5`, `Node 24.22.3`) for both SQLite and Markdown backends (`37/37` probes per backend + live CLI counterexamples for legacy clobber refusal, `REVISION_TOKEN_REQUIRED`, stale legacy/gen-1 token rejection, legacy-only physical deletion, read-only missing-state `STATE_REQUIRED`, and isolated `0.7.0-beta.1 -> 0.7.0-beta.6 -> 0.7.0-beta.1` mixed-backend upgrade/rollback), full offline automated test suite (`132` pass / `0` fail / `4` skipped with `DSH_RELINK_BASELINE_DIR`, `129` pass / `7` skipped default), plus independent adversarial verification across Matrices A-F against the frozen `.tgz` and unpacked `-source.zip`. See [docs/compatibility.md](docs/compatibility.md).
+- **Not yet verified (`0.7.0-beta.6`):** DeepSeek Harness desktop GUI window cold start, Node `>=26.13.1`, Windows (including 2 skipped PowerShell ACL tests), Linux, real cross-volume filesystems (only mocked `EXDEV` recovery was exercised), real `Betterleaks 1.9.0` and `Basic Memory 0.23.2` binaries in the offline `0.7.0-beta.6` run (fail-closed mock scanner + builtin rules verified), filesystems lacking atomic same-directory `link`/`rename` (and the narrow no-hardlink window against unlocked external editors), and OS kernel panic / sudden power-loss durability (`fsync` is not used).
 
 ### Upgrading from 0.6.x (or 0.5.x)
 
@@ -199,7 +199,7 @@ Your existing SQLite database (`user_version` 1) and Markdown vault are read in 
 | --- | --- |
 | [Architecture](docs/architecture.md) | Design decision, `LocalEngine`, worktree scoping, reconciliation and failure states |
 | [Migration](docs/migration.md) | Upgrade, behavioural changes, rollback and verification from `0.6.x` / `0.5.x` |
-| [Compatibility](docs/compatibility.md) | Supported versions and verified vs unverified matrix for `0.7.0-beta.4` |
+| [Compatibility](docs/compatibility.md) | Supported versions and verified vs unverified matrix for `0.7.0-beta.6` |
 | [Benchmarks](docs/benchmarks.md) | `0.7.0-beta.1` vs `0.6.0-beta.2` benchmarks, DSH `0.3.0-rc.2` host timings and historical `0.6` vs `0.5` data |
 | [Windows acceptance](docs/windows-acceptance.md) | Manual checks still needed on Windows |
 | [Slow-session notes](docs/slow-session-remedies.md) | Background on turn timing categories |
@@ -223,7 +223,7 @@ Tests run with official Harness `0.3.0-rc.2` components and simulated models; no
 
 ## 简体中文
 
-**鱼的记忆（dsh-relink）**（原名 `dsh-memory-team`）为 DeepSeek Harness `0.3.x` 提供本地优先、可验证的项目记忆能力，支持本地 SQLite 或 Obsidian 兼容的 Markdown 知识库。每次新的用户输入发送给模型之前，它为当前项目召回少量真正相关的已验证结论，在全新无命中轮次保持静默。`0.7.0-beta.4` 聚焦交付 `LocalEngine`，提供不透明 `revision_token` 并发凭据与持久代际、按规范仓库隔离的 SQLite 轻量操作账本与缺失账本锚点（支持写入/删除断点恢复与仅旧副本删除续跑）、Worktree 规范路由、存储层真只读保护、远端宿主 fail-closed 拒绝与凭据扫描失败不外发（本版本不扩展至远端 Hindsight、向量重排或 UI 面板）。
+**鱼的记忆（dsh-relink）**（原名 `dsh-memory-team`）为 DeepSeek Harness `0.3.x` 提供本地优先、可验证的项目记忆能力，支持本地 SQLite 或 Obsidian 兼容的 Markdown 知识库。每次新的用户输入发送给模型之前，它为当前项目召回少量真正相关的已验证结论，在全新无命中轮次保持静默。`0.7.0-beta.6` 聚焦交付 `LocalEngine`，提供不透明 `revision_token` 并发凭据与持久代际、按规范仓库隔离的 SQLite 轻量操作账本与库外库组标记（统一回退预检/启动身份校验与可核验快照清单）、Markdown 改名原处更新与重复键受控消歧、SQLite 行号复用删除崩溃恢复、事务性幂等 `--refresh-epoch`、Worktree 规范路由、存储层真只读保护、远端宿主 fail-closed 拒绝与凭据扫描失败不外发（本版本不扩展至远端 Hindsight、向量重排或 UI 面板）。
 
 > [!NOTE]
 > 这是一个非官方的社区项目，目前为**预发布版**。请先在单独的测试配置（profile）中试用，详见[项目状态](#项目状态)。
@@ -240,7 +240,7 @@ Tests run with official Harness `0.3.0-rc.2` components and simulated models; no
 - **安全默认与 fail-closed 边界**：自动任务归档（`captureTaskRecords`）与未验证历史日志自动召回（`recallTaskRecords`）默认均为关闭；远端执行宿主（如 SSH）直接 fail-closed 拒绝读写（`REMOTE_HOST_UNSUPPORTED`），绝不访问本地同路径数据；已配置凭据扫描器故障时在到达存储层前拦截插件的召回、保存、删除、归档及插件引擎层 `screenOutbound` 调用（不拦截宿主或其他工具的无关网络请求）。
 - **后台零常驻**：没有文件监听、定时器或辅助进程。服务在首次使用时懒加载，外部 Markdown 编辑在下一次读取时生效。
 - **兼容 Native 与 PTC 工具根**：工具声明 `host: 'independent'`，在 DSH `0.3.0-rc.2` 的 Native 与可组合 PTC（`run_code`）工具根下均可正常运行。
-- **原地升级与实测回退**：`0.5.x` / `0.6.x` 的 SQLite 数据库与 Markdown 知识库原地读取且永不改写原有文件，已在真实旧库与 Vault 副本上验证 `0.6.0-beta.2 <-> 0.7.0-beta.1` 双向读写兼容。
+- **原地升级与实测回退**：`0.5.x` / `0.6.x` 的 SQLite 数据库与 Markdown 知识库原地读取且永不改写原有文件，已在真实旧库与 Vault 副本上验证 `0.6.0-beta.2 <-> 0.7.0-beta.6` 双向数据兼容与回退可见性边界。
 
 ### 0.7.0-beta.1 实测数据
 
@@ -271,14 +271,14 @@ Tests run with official Harness `0.3.0-rc.2` components and simulated models; no
 
 ### 安装
 
-1. 使用 `SHA256SUMS` 核对候选包 `dsh-relink-0.7.0-beta.4.tgz` 的校验和。
+1. 使用 `SHA256SUMS` 核对候选包 `dsh-relink-0.7.0-beta.6.tgz` 的校验和。
 2. 在 Harness `0.3.0-rc.2` 中打开 **Plugins > Add plugin**（建议使用独立测试配置），输入安装包绝对路径。
 3. 启用 **鱼的记忆**，按提示重启 Harness。
 
 命令行安装：
 
 ```sh
-dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.4.tgz
+dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.6.tgz
 ```
 
 默认使用本地 SQLite，开箱即用。请不要手动编辑配置清单或锁文件。
@@ -332,7 +332,7 @@ node scripts/setup-retrieval.mjs
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
-| `engine` | `'local'` | 记忆引擎（`0.7.0-beta.4` 仅支持 `local` / `LocalEngine`） |
+| `engine` | `'local'` | 记忆引擎（`0.7.0-beta.6` 仅支持 `local` / `LocalEngine`） |
 | `database` | `$DSH_PROFILE_DIR/data/dsh-memory-team.sqlite` | SQLite 数据库（绝对路径） |
 | `knowledgeRoot` | 未设置 | 已存在的 Markdown 知识库绝对路径 |
 | `knowledgeProject` | 所有项目 | 仅此项目使用知识库，其他项目使用 SQLite |
@@ -356,8 +356,8 @@ node scripts/setup-retrieval.mjs
 
 ### 项目状态
 
-- **已验证（`0.7.0-beta.4`）**：macOS arm64 下真实 DeepSeek Harness `0.3.0-rc.2` 桌面运行时（headless Electron `44.11.5`、Node `24.22.3`）SQLite 与 Markdown 两套验收（含全部原常规探针、真实 CLI 反例工具校验、磁盘事实核验及隔离 profile 从 `beta.1` 升级 `beta.4` 流程）；全量单测 118/120 通过（含真实 Betterleaks `1.9.0`、Basic Memory `0.23.2`、真实 `0.6.0-beta.2` 双 worktree 碰撞与往返、双进程竞争、写入/删除全断点 `SIGKILL`、跨卷 `EXDEV` 恢复、冲突 `select_source` 覆盖已有主槽、跨会话 `operation_id` 续跑、首次 `pre` 世代缺失账本防护与跨后端迁移，跳过 2 项 Windows ACL 用例）；未参与实现的独立子代理在临时目录完成复验。详见 [docs/compatibility.md](docs/compatibility.md)。
-- **尚未验证（`0.7.0-beta.4`）**：桌面 App GUI 窗口手动冷启动、Node `>=26.13.1`、Windows（含 PowerShell ACL 测试）、Linux 平台、不支持同目录原子 `link`/`rename` 的文件系统（以及无硬链文件系统下相对外部无锁编辑器的窄窗口），以及操作系统内核崩溃/突然掉电持久性（写入未调用 `fsync`）。
+- **已验证（`0.7.0-beta.6`）**：macOS arm64（离线）下真实 DeepSeek Harness `0.3.0-rc.2` 桌面运行时（headless Electron `44.11.5`、Node `24.22.3`）SQLite 与 Markdown 两套验收（每套 `37/37` 探针，含真实 CLI 反例校验、缺失状态 `STATE_REQUIRED` 只读拒绝、磁盘事实核验及隔离 profile `0.7.0-beta.1 -> 0.7.0-beta.6 -> 0.7.0-beta.1` 混合后端升级/回退流程）；全量离线单测 `132` 通过 / `0` 失败 / `4` 跳过（启用 `DSH_RELINK_BASELINE_DIR`，默认不设外置基线为 `129` 通过 / `7` 跳过）；未参与实现的独立子代理针对冻结 `.tgz` 与解包 `-source.zip` 完成 A–F 全矩阵对抗复验。详见 [docs/compatibility.md](docs/compatibility.md)。
+- **尚未验证（`0.7.0-beta.6`）**：桌面 App GUI 窗口手动冷启动、Node `>=26.13.1`、Windows（含 2 项跳过的 PowerShell ACL 测试）、Linux 平台、真实跨卷文件系统（本轮仅演练注入 `EXDEV` 恢复分支）、离线本轮未运行真实外部 `Betterleaks 1.9.0` 与 `Basic Memory 0.23.2` 可执行文件（已验证内置规则与故障扫描器 fail-closed 行为）、不支持同目录原子 `link`/`rename` 的文件系统（以及无硬链文件系统下相对外部无锁编辑器的窄窗口），以及操作系统内核崩溃/突然掉电持久性（写入未调用 `fsync`）。
 
 ### 从 0.6.x（或 0.5.x）升级
 
@@ -371,7 +371,7 @@ node scripts/setup-retrieval.mjs
 | --- | --- |
 | [Architecture](docs/architecture.md) | 设计决策、`LocalEngine`、Worktree 作用域、同步机制与故障状态 |
 | [Migration](docs/migration.md) | 从 `0.6.x` / `0.5.x` 升级、行为变更、回退与实测说明 |
-| [Compatibility](docs/compatibility.md) | `0.7.0-beta.4` 支持版本与已验证 / 未验证矩阵 |
+| [Compatibility](docs/compatibility.md) | `0.7.0-beta.6` 支持版本与已验证 / 未验证矩阵 |
 | [Benchmarks](docs/benchmarks.md) | `0.7.0-beta.1` vs `0.6.0-beta.2` 对比、DSH `0.3.0-rc.2` 宿主耗时与历史 0.6 基准 |
 | [Windows acceptance](docs/windows-acceptance.md) | Windows 实机仍需完成的验收项 |
 | [Slow-session notes](docs/slow-session-remedies.md) | 耗时分类的设计背景 |

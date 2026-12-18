@@ -1,16 +1,16 @@
-# Migration and rollback: 0.6.x (and 0.5.x) to dsh-relink 0.7.0-beta.5
+# Migration and rollback: 0.6.x (and 0.5.x) to dsh-relink 0.7.0-beta.6
 
 The plugin is displayed as **dsh-relink** in English and **鱼的记忆** in Chinese. The package name and plugin id remain `dsh-relink`.
 
-`0.7.0-beta.5` targets **DeepSeek Harness `0.3.0-rc.2`**, **Cordis `4.2.0`**, and **Node.js `^24.22.3 || >=26.13.1`**. It delivers `LocalEngine` only (no remote Hindsight backend, vector reranking, or UI panel).
+`0.7.0-beta.6` targets **DeepSeek Harness `0.3.0-rc.2`**, **Cordis `4.2.0`**, and **Node.js `^24.22.3 || >=26.13.1`**. It delivers `LocalEngine` only (no remote Hindsight backend, vector reranking, or UI panel).
 
 Canonical storage formats remain unchanged from `0.5.x` and `0.6.x`: SQLite keeps schema `user_version` 1 and the exact `memory_fts` token format, and Markdown vaults keep their directory layout, YAML frontmatter and section headings without rewriting existing notes. Data-format compatibility and rollback deletion visibility are distinct — see [Rollback](#rollback) before downgrading.
 
-## What changed in 0.7.0-beta.5 (over 0.6.x and earlier 0.7.0 betas)
+## What changed in 0.7.0-beta.6 (over 0.6.x and earlier 0.7.0 betas)
 
 ### Host, runtime and retired surfaces
 
-| Surface | 0.6.x | 0.7.0-beta.5 | Migration impact |
+| Surface | 0.6.x | 0.7.0-beta.6 | Migration impact |
 | --- | --- | --- | --- |
 | DeepSeek Harness / Cordis / Node | DSH `0.2.1-rc.2`/`rc.3`, Cordis `4.0.5`, Node `>=22.17` | DSH `0.3.0-rc.2`, Cordis `4.2.0`, Node `^24.22.3 \|\| >=26.13.1` | Requires DSH `0.3.0-rc.2` (install fails closed on incompatible hosts/Node). |
 | Default tool set | 7 tools (`project_memory_*`, `team_start`, `team_wait`, `workflow_status`) | 4 tools (`project_memory_search`, `project_memory_save`, `project_memory_forget`, `project_memory_status`); `readOnly: true` hides `save` and `forget` | `team_start` and `team_wait` are retired (use DSH 0.3 native subagents). `workflow_status` is opt-in via `enableWorkflowStatus: true`. |
@@ -21,7 +21,7 @@ Canonical storage formats remain unchanged from `0.5.x` and `0.6.x`: SQLite keep
 
 ### Behaviour and safety defaults
 
-| Behaviour | 0.6.x | 0.7.0-beta.5 | Notes |
+| Behaviour | 0.6.x | 0.7.0-beta.6 | Notes |
 | --- | --- | --- | --- |
 | `readOnly` | Not available | `false` by default; `true` enforces storage-layer zero-write | When `true`, write tools are not registered, SQLite never creates missing directories/files or modifies existing bytes, and Markdown uses an in-memory catalog with zero state/index/lock/journal writes. |
 | `captureTaskRecords` | Always on when a Markdown vault was configured | `false` by default (opt-in) | Set `captureTaskRecords: true` to resume automatic turn journaling in Markdown mode. Live capture settles on `turn/end` (after any `agent/turn-stopping` steering steps). |
@@ -47,7 +47,7 @@ If upgrading directly from `0.5.x` (`dsh-memory-team`), note the package rename 
 
 ## Data map
 
-| Data | Location | 0.5.x / 0.6.x | 0.7.0-beta.5 | Action |
+| Data | Location | 0.5.x / 0.6.x | 0.7.0-beta.6 | Action |
 | --- | --- | --- | --- | --- |
 | SQLite records | `database` (default `$DSH_PROFILE_DIR/data/dsh-memory-team.sqlite`) | schema `user_version` 1 | same schema, same `memory_fts` token format; external per-repo store-group marker `<database>.dsh-sg.<hash32>.json` sits beside the DB | back up DB + store-group markers together with `stateDir` |
 | Markdown notes | `<knowledgeRoot>/projects/<name>-<hash>/facts/*.md`, `journal/*.md` | frontmatter `dsh_*` fields | same layout and fields; renamed fact notes keep their logical `dsh_key` and update/forget in place; external store-group marker `<vault>/projects/<scope>/.dsh-store-group.json` sits outside `stateDir` | none; existing files never rewritten |
@@ -70,15 +70,15 @@ If upgrading directly from `0.5.x` (`dsh-memory-team`), note the package rename 
 
    Pass `--database`, `--vault` and `--state-dir` when they differ from defaults. Confirm `database.user_version` is `1` and record counts match expectations.
 3. Verify the candidate package checksum against `SHA256SUMS`.
-4. Install `0.7.0-beta.5` into your DSH `0.3.0-rc.2` profile (removing `dsh-memory-team` first if upgrading from `0.5.x`):
+4. Install `0.7.0-beta.6` into your DSH `0.3.0-rc.2` profile (removing `dsh-memory-team` first if upgrading from `0.5.x`):
 
    ```sh
-   dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.5.tgz
+   dsh plugin --profile my-test-profile add /absolute/path/dsh-relink-0.7.0-beta.6.tgz
    ```
 
    Restart Harness when prompted.
 5. Call `project_memory_status` (optionally passing `operation_id` to inspect a specific ledger receipt) and confirm:
-   - `plugin_version` is `0.7.0-beta.5` and `engine` is `local`,
+   - `plugin_version` is `0.7.0-beta.6` and `engine` is `local`,
    - `backend` (`sqlite` or `markdown`), `read_only`, `capture_task_records`, `recall_task_records` match your intended settings,
    - `health` is `ok` or `no-match`, and `configuration.problems` is `[]`.
 6. If you want `0.6.x`-style automatic task journaling or automatic recall of unverified journals, explicitly set `captureTaskRecords: true` and/or `recallTaskRecords: true` in the plugin config.
@@ -90,12 +90,12 @@ If upgrading directly from `0.5.x` (`dsh-memory-team`), note the package rename 
 
 ## Rollback
 
-### Data-format compatibility vs. deletion visibility (`0.7.0-beta.5` -> `0.6.0-beta.2`)
+### Data-format compatibility vs. deletion visibility (`0.7.0-beta.6` -> `0.6.0-beta.2`)
 
 Data-format compatibility and deletion visibility must be verified separately:
 
-- **SQLite format**: No schema conversion needed. `0.7.0-beta.5` keeps `user_version = 1` and identical `memories` / `memory_fts` row formats; `0.6.0-beta.2` reads and updates rows written by `0.7.0-beta.5` in place.
-- **Markdown format**: No conversion needed. Existing `0.6.x` notes are never rewritten on read, and `0.7.0-beta.5` notes/journals keep the same YAML frontmatter and section format (`dsh_turn`, `dsh_end_seq`, `dsh_checkout`, `dsh_host` are tolerated by `0.6.x`).
+- **SQLite format**: No schema conversion needed. `0.7.0-beta.6` keeps `user_version = 1` and identical `memories` / `memory_fts` row formats; `0.6.0-beta.2` reads and updates rows written by `0.7.0-beta.6` in place.
+- **Markdown format**: No conversion needed. Existing `0.6.x` notes are never rewritten on read, and `0.7.0-beta.6` notes/journals keep the same YAML frontmatter and section format (`dsh_turn`, `dsh_end_seq`, `dsh_checkout`, `dsh_host` are tolerated by `0.6.x`).
 - **Rollback visibility boundary (IMPORTANT)**: `0.6.x` **does not recognize `0.7` ledger masks or Beta 1 `legacy-worktree/*.json` tombstones**. Normal `0.7` migration preserves the original `0.6` worktree copy on disk for rollback safety, while only authorized, completed `delete_legacy` operations physically remove legacy-only sources from `0.6` active inputs. Pointing `0.6.x` directly at a store that still holds preserved migrated copies can make those old copies visible again in `0.6.x`; therefore **arbitrary in-place downgrade without resurfacing preserved copies is not promised**.
 - **Controlled rollback & return procedure**:
   1. Stop all DSH / plugin writer processes.
@@ -109,20 +109,20 @@ Data-format compatibility and deletion visibility must be verified separately:
      Verify `consistency.ready === true` and exit code `0`. Reconcile any pending operations (`--operation-status <op_id>`) on an approved copy before proceeding; if `stateDir`, ledger or store-group marker is missing or mismatched, **stop** instead of continuing.
   3. Back up and restore **all components together**: SQLite database + `.dsh-sg.<hash32>.json` markers, Markdown Vault + `.dsh-store-group.json` markers, `<basicMemoryConfig>/ledger/`, `<basicMemoryConfig>/ledger-anchors/`, `<basicMemoryConfig>/trash/`, `<basicMemoryConfig>/history/`, and any `<basicMemoryConfig>/legacy-worktree/` v1 tombstones, then confirm with `node scripts/migrate.mjs --verify-snapshot /absolute/path/to/snapshot.json --project /absolute/path/to/repo --backend sqlite`.
   4. If rolling back to `0.6.x` on a dedicated rollback copy and you must prevent specific already-deleted/migrated legacy copies from appearing in `0.6.x`, isolate and verify them explicitly on the rollback copy while leaving untouched legacy data intact. For Beta 1 v1 tombstones whose entries cannot distinguish deletion vs. migration vs. interruption, do not guess or auto-clean — confirm manually first.
-  5. After `0.6.x` has read/written, stop all `0.6.x` processes before returning to `0.7.0-beta.5`, then run a controlled store-epoch refresh on the managed store (optionally with `--operation-id <id>` for idempotent retries; refuses missing/mismatched ledgers or pending operations):
+  5. After `0.6.x` has read/written, stop all `0.6.x` processes before returning to `0.7.0-beta.6`, then run a controlled store-epoch refresh on the managed store (optionally with `--operation-id <id>` for idempotent retries; refuses missing/mismatched ledgers or pending operations):
 
      ```sh
      node scripts/migrate.mjs --refresh-epoch --operation-id ep-return-001 --project /absolute/path/to/repo --backend sqlite
      ```
 
      (Use `--backend markdown --vault /absolute/path/to/vault` for Markdown repos; pass `--database` and `--state-dir` when non-default.)
-- **Derived catalogs**: Both `0.6.0-beta.2` and `0.7.0-beta.5` use `CATALOG_VERSION = 1` SQLite catalogs; you can optionally force a clean rebuild with `node scripts/migrate.mjs --remove-catalogs` (this removes only `recall-index/*.sqlite` and never touches `ledger/`, `ledger-anchors/`, `legacy-worktree/` or store-group markers).
+- **Derived catalogs**: Both `0.6.0-beta.2` and `0.7.0-beta.6` use `CATALOG_VERSION = 1` SQLite catalogs; you can optionally force a clean rebuild with `node scripts/migrate.mjs --remove-catalogs` (this removes only `recall-index/*.sqlite` and never touches `ledger/`, `ledger-anchors/`, `legacy-worktree/` or store-group markers).
 
 ### Host-level rollback note
 
-`0.7.0-beta.5` requires DeepSeek Harness `0.3.0-rc.2`, whereas `0.6.0-beta.2` targeted DeepSeek Harness `0.2.1-rc.2`/`rc.3`.
+`0.7.0-beta.6` requires DeepSeek Harness `0.3.0-rc.2`, whereas `0.6.0-beta.2` targeted DeepSeek Harness `0.2.1-rc.2`/`rc.3`.
 
-- To disable `0.7.0-beta.5` on DSH `0.3.0-rc.2` without losing any data, disable or remove `dsh-relink` from the profile (your SQLite file and Markdown vault remain intact).
+- To disable `0.7.0-beta.6` on DSH `0.3.0-rc.2` without losing any data, disable or remove `dsh-relink` from the profile (your SQLite file and Markdown vault remain intact).
 - To roll back both host and plugin to `0.6.0-beta.2`, reinstall `dsh-relink-0.6.0-beta.2.tgz` on DSH `0.2.1` pointing at the same database and vault; no data migration is required.
 
 ## Verification
@@ -132,7 +132,7 @@ Data-format compatibility and deletion visibility must be verified separately:
    - Reads `0.5.x`/`0.6.x` Markdown facts (including Chinese headings), journals and Orama snapshots without changing a single byte, and verifies auto-recall excludes legacy unverified journals.
    - Exercises real `git worktree add` repositories across SQLite, Markdown, `knowledgeProject = worktree`, cross-backend `knowledgeProject = mainRepo`, zero-catalog creation on empty new worktrees, real `0.6.0-beta.2 -> 0.7.0` worktree reads, and end-to-end migrate -> update -> delete -> restart non-resurrection while keeping rollback copies physically intact.
    - Verifies read-only inspection, interleaved external atomic edits (`REVISION_CONFLICT` preserving external bytes and writing superseded copies to `history/`), real plugin write/delete `SIGKILL` recovery both before and after publish/commit (Markdown create/update/journal/trash + SQLite `before-commit` rollback & `after-commit` durability) and `scripts/migrate.mjs` selective derived cleanup. Note: Markdown creation/updates require a filesystem supporting atomic same-directory `link` or `rename`, and writes do not call `fsync`, so crash recovery is verified for process crashes (`SIGKILL`/exceptions), not OS kernel panics or sudden power loss.
-   - With `DSH_RELINK_BASELINE_DIR` pointing at a `v0.6.0-beta.2` checkout, executes a real `0.6.0-beta.2 -> 0.7.0-beta.5 -> 0.6.0-beta.2 -> 0.7.0-beta.5` round trip on shared SQLite and Markdown stores:
+   - With `DSH_RELINK_BASELINE_DIR` pointing at a `v0.6.0-beta.2` checkout, executes a real `0.6.0-beta.2 -> 0.7.0-beta.6 -> 0.6.0-beta.2 -> 0.7.0-beta.6` round trip on shared SQLite and Markdown stores:
 
    ```sh
    git worktree add .local/baseline-0.6 v0.6.0-beta.2
@@ -141,4 +141,4 @@ Data-format compatibility and deletion visibility must be verified separately:
    ```
 
 2. **Frozen candidate release & independent acceptance evidence**:
-   - See the release evidence bundle accompanying the frozen candidate (`.local/releases/0.7.0-beta.5/evidence/`) for exact SHA-256 verification of the frozen runtime tarball, source zip, before/after counterexamples against `0.7.0-beta.4`, real DSH `0.3.0-rc.2` headless CLI acceptance receipts and isolated upgrade/rollback logs.
+   - See the release evidence bundle accompanying the frozen candidate (`.local/releases/0.7.0-beta.6/evidence/`) for exact SHA-256 verification of the frozen runtime tarball, source zip, before/after counterexamples against `0.7.0-beta.4`, real DSH `0.3.0-rc.2` headless CLI acceptance receipts and isolated upgrade/rollback logs.

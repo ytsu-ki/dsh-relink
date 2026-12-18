@@ -1,3 +1,6 @@
+allowBuilds:
+  koffi: false
+
 minimumReleaseAgeExclude:
   - '@deepseek-ai/cordis@4.0.5'
   - '@deepseek-ai/cosmokit@1.8.6'

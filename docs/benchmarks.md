@@ -71,7 +71,7 @@ Both versions report `{"records":0,"status":"unavailable"}` when the vault is mo
 
 `test/host/desktop-acceptance.mjs` boots the installed DeepSeek Harness `0.3.0-rc.2` runtime (Electron `44.11.5`, Node `24.22.3`, macOS arm64) with an isolated `HOME` and `DSH_HOME`, installs the **frozen candidate `.tgz`** with `dsh plugin add`, disables telemetry and runs headless tasks against a local fake model (five cold processes per variant). Every check field is strictly asserted (any failure forces exit code 1), and the script writes raw JSON receipts containing the exact `package_sha256` alongside the release bundle.
 
-To avoid divergence between in-package documentation and post-freeze acceptance runs, exact per-candidate cold-start latencies and raw check receipts are recorded in the frozen candidate's companion evidence bundle (`.local/releases/0.7.0-beta.4/evidence/host-baseline-control.json`, `host-acceptance-sqlite.json` and `host-acceptance-markdown.json`), bound directly to `SHA256SUMS`.
+To avoid divergence between in-package documentation and post-freeze acceptance runs, exact per-candidate cold-start latencies and raw check receipts are recorded in the frozen candidate's companion evidence bundle (`.local/releases/0.7.0-beta.6/evidence/host-baseline-control.json`, `host-acceptance-sqlite.json` and `host-acceptance-markdown.json`), bound directly to `SHA256SUMS`.
 
 ---
 
