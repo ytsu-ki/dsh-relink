@@ -590,15 +590,25 @@ for (const backend of BACKENDS) {
 
     // 4g. Unwritable / corrupt ledger fails closed without mutating backend!
     const badState = join(w.dir, 'unwritable-state')
+    const badDb = join(w.dir, 'unwritable-store.sqlite')
+    const badVault = join(w.dir, 'unwritable-vault')
     await mkdir(badState, { recursive: true })
+    await mkdir(badVault, { recursive: true })
     await chmod(badState, 0o500)
     t.after(() => chmod(badState, 0o700).catch(() => {}))
-    const unwriteSvc = memoryService(t, { ...w, state: badState }, backend)
+    const unwriteSvc = memoryService(t, { ...w, database: badDb, vault: badVault, state: badState }, backend)
     await assert.rejects(
       unwriteSvc.save(w.project, { ...fact, key: 'cannot-write-ledger' }, 's'),
       error => error.code === 'LEDGER_UNWRITABLE' && error.outcome === 'NOT_APPLIED',
     )
     await unwriteSvc.close()
+    // Pairing the already-managed store with a different empty stateDir is rejected with STATE_REQUIRED.
+    const mismatchedStateSvc = memoryService(t, { ...w, state: badState }, backend)
+    await assert.rejects(
+      mismatchedStateSvc.save(w.project, { ...fact, key: 'mismatched-state-dir' }, 's'),
+      error => error.code === 'STATE_REQUIRED' && error.outcome === 'NOT_APPLIED',
+    )
+    await mismatchedStateSvc.close()
   })
 }
 
@@ -1239,11 +1249,18 @@ for (const backend of BACKENDS) {
       assert(await stat(w3MdPath), 'legacy Markdown file must remain intact when ledger is missing')
     }
 
-    // Verify scripts/migrate.mjs detects the missing ledger via ledger-anchors!
+    // Verify scripts/migrate.mjs detects the missing ledger via ledger-anchors and exits non-zero!
     const migrateScript = fileURLToPath(new URL('../scripts/migrate.mjs', import.meta.url))
-    const migOut = JSON.parse((await execFileAsync(process.execPath, [
-      migrateScript, '--state-dir', w3.state, '--database', w3.database, '--vault', w3.vault,
-    ])).stdout)
+    let migErr = null
+    try {
+      await execFileAsync(process.execPath, [
+        migrateScript, '--state-dir', w3.state, '--database', w3.database, '--vault', w3.vault,
+      ])
+    } catch (error) {
+      migErr = error
+    }
+    assert(migErr && migErr.code !== 0, 'migrate.mjs must exit non-zero when ledger is missing')
+    const migOut = JSON.parse(migErr.stdout)
     assert.equal(migOut.consistency.ready, false)
     assert.equal(migOut.ledgers.missing_for_anchors, 1)
     assert(migOut.consistency.blockers.some(b => b.startsWith('ledger_missing:')))
