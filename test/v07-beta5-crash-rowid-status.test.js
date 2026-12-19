@@ -222,36 +222,44 @@ test('E4: CLI --operation-status and project_memory_status tool inspect operatio
   // Verify project_memory_status tool schema accepts optional operation_id in Cordis plugin!
   const { apply } = await import('../lib/memory-team.js')
   const registeredTools = new Map()
+  const disposers = []
   const fakeCtx = {
     logger: { warn() {}, info() {}, debug() {} },
     sessionProjections: { register: async () => ({ stateOf: () => ({}) }) },
-    effect: () => {},
+    effect: fn => {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
     on: () => {},
     get: () => null,
     inject: (deps, fn) => {
       if (deps.includes('tools')) fn({ tools: { register: def => registeredTools.set(def.name, def) } })
     },
   }
-  await apply(fakeCtx, {
-    database: w.database,
-    basicMemoryConfig: w.state,
-    knowledgeRoot: '',
-    knowledgeProject: '',
-    betterleaksCommand: '',
-    projectRoot: '',
-  })
-  const statusTool = registeredTools.get('project_memory_status')
-  assert(statusTool)
-  const fakeExec = {
-    agent: { id: 'agent-1', session: { header: { id: 's1', cwd: w.project, origin: 'user', delegationDepth: 0 } } },
-    signal: new AbortController().signal,
+  try {
+    await apply(fakeCtx, {
+      database: w.database,
+      basicMemoryConfig: w.state,
+      knowledgeRoot: '',
+      knowledgeProject: '',
+      betterleaksCommand: '',
+      projectRoot: '',
+    })
+    const statusTool = registeredTools.get('project_memory_status')
+    assert(statusTool)
+    const fakeExec = {
+      agent: { id: 'agent-1', session: { header: { id: 's1', cwd: w.project, origin: 'user', delegationDepth: 0 } } },
+      signal: new AbortController().signal,
+    }
+    const toolRes = await statusTool.execute({ operation_id: 'op-queryable-001' }, fakeExec)
+    assert.equal(toolRes.operation?.found, true)
+    assert.equal(toolRes.operation?.operation_id, 'op-queryable-001')
+    assert.equal(toolRes.operation?.status, 'COMMITTED')
+    const emptyRes = await statusTool.execute({}, fakeExec)
+    assert.equal(emptyRes.operation, undefined)
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose()
   }
-  const toolRes = await statusTool.execute({ operation_id: 'op-queryable-001' }, fakeExec)
-  assert.equal(toolRes.operation?.found, true)
-  assert.equal(toolRes.operation?.operation_id, 'op-queryable-001')
-  assert.equal(toolRes.operation?.status, 'COMMITTED')
-  const emptyRes = await statusTool.execute({}, fakeExec)
-  assert.equal(emptyRes.operation, undefined)
   await mkdir(join(w.dir, 'noop'), { recursive: true })
   await writeFile(join(w.dir, 'noop', 'ok'), '1')
 })
